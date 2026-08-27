@@ -214,13 +214,6 @@ def source_lines(repo_root: Path) -> SourceLines:
             unresolved=(f"this repository's evolution policy does not read, so it names no source line: {error}",),
         )
 
-    if config.source_line is None:
-        return SourceLines(
-            ref=None,
-            base=None,
-            candidate=None,
-            unresolved=(f"{config.path}: deployment status requires [source_line].ref",),
-        )
     ref = config.source_line.ref
     try:
         current = lineage.describe(config).current

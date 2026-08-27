@@ -113,7 +113,20 @@ class SourceConfig:
 
 @dataclass(frozen=True)
 class SourceLineConfig:
-    """The release ref that deployment status uses to identify the base protocol."""
+    """The canonical line this repository's protocol is released on.
+
+    One ref, named here rather than resolved from whoever is running the
+    command. A base taken from a checkout's `HEAD` is the branch an operator
+    happened to be on — a topic branch, a colleague's fetch, a detached
+    review — and every alternative in the batch would then be an attempt
+    against a protocol nobody released (invariant 15). Configuration is where a
+    project states that line once, so every clone freezes the same base.
+
+    Read by the operations that *resolve* a line. The ones that act on a line
+    already measured — a promotion's merge unit, a rollback's inverse commit —
+    take the ref from their own evidence instead, so editing this file can never
+    redirect either onto a line nothing measured.
+    """
 
     ref: str
 
@@ -168,11 +181,11 @@ class EvolutionConfig:
     path: Path
     sha256: str
     source: SourceConfig
+    source_line: SourceLineConfig
     batch: BatchConfig
     eligibility: EligibilityConfig
     analysis: AnalysisConfig
     storage: StorageConfig
-    source_line: SourceLineConfig | None = None
 
     @property
     def runtime_root(self) -> Path:
@@ -258,9 +271,7 @@ def load_config(repo_root: Path | None = None, *, config_path: Path | None = Non
         report_feed_path=_string(data, "source", "report_feed_path", path),
         completed_l1_l2_only=_bool(data, "source", "completed_l1_l2_only", path),
     )
-    # Older schema-1 workspaces can still read their existing lifecycle records.
-    # Only deployment placement needs an explicit release ref.
-    source_line = SourceLineConfig(ref=_ref(data, "source_line", "ref", path)) if "source_line" in data else None
+    source_line = SourceLineConfig(ref=_ref(data, "source_line", "ref", path))
     batch = BatchConfig(
         target_task_count=_int(data, "batch", "target_task_count", path),
         minimum_task_count=_int(data, "batch", "minimum_task_count", path),
@@ -456,7 +467,14 @@ def _int(data: dict[str, object], section: str, key: str, path: Path) -> int:
 
 
 def _ref(data: dict[str, object], section: str, key: str, path: Path) -> str:
-    """Require a full ref so deployment status is independent of the current branch."""
+    """A Git ref this policy names, refused unless it is fully qualified.
+
+    Refused at load rather than where it is used, because everything downstream
+    of it is a commit: a base is frozen from this ref and an assertion is
+    checked against it, and by then a name that resolved to something else is
+    indistinguishable from a line that moved. `main`, `v2.3.0` and `HEAD` all
+    resolve somewhere in most checkouts — which is the failure, not the fix.
+    """
 
     value = _string(data, section, key, path)
     if _REF.match(value):
