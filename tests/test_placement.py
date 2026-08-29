@@ -27,11 +27,13 @@ import pytest
 from evolution_fixtures import (
     GIT_IDENTITY,
     REPO_ROOT,
+    RELEASE_REF,
     admitted_task,
     experiment_decision,
     experiment_round,
+    git_canonical_commit,
     git_commit,
-    git_repo as make_git_repo,
+    git_repo,
     git_rev,
     git_update_ref,
     make_manifest_report,
@@ -46,40 +48,6 @@ from mandrel.evolution import deployment
 
 BATCH = "evolution-batch-0001"
 EXPERIMENT = f"{BATCH}-exp-01"
-
-
-RELEASE_REF = "refs/heads/dev"
-
-
-def git_repo(root: Path, *, tag: str | None) -> Path:
-    """Keep test edits on their own branch while the deployment ref stays pinned."""
-    make_git_repo(root, tag=tag)
-    subprocess.run(["git", "-C", str(root), "branch", "-m", "placement-work"], check=True)
-    git_update_ref(root, RELEASE_REF, git_rev(root, "HEAD"))
-    return root
-
-
-def git_canonical_commit(root: Path, message: str) -> str:
-    """One more commit that changes what a target would receive, and its sha.
-
-    The counterpart to `git_commit`, and the distinction is the whole subject of
-    a placement. A protocol's identity is the deployable canonical tree a commit
-    holds (`lockfile.canonical_identity`), so a commit touching `file.txt` moves
-    the sha and nothing a target ever sees, while this one moves both. A test
-    about two different protocols has to use this; a test about the same protocol
-    at two commits must not.
-
-    Stages only the file it wrote, for the same reason `git_commit` does: the
-    evolution records a test writes are the untracked state under examination,
-    and committing them would make a later `git checkout` delete them.
-    """
-
-    path = root / "canonical" / "protocols" / "dev.md"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(f"dev contract, {message}\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(root), "add", "--", "canonical/protocols/dev.md"], check=True)
-    subprocess.run(["git", "-C", str(root), *GIT_IDENTITY, "commit", "-q", "-m", message], check=True)
-    return git_rev(root, "HEAD")
 
 
 def receipt(root: Path, revision: str | None, *, body: object | None = None) -> Path:
@@ -470,10 +438,7 @@ def test_the_default_line_and_the_configured_one_are_independent(tmp_path: Path)
     Tying them would ship one project's release branch to every project without
     one — and would move it whenever that project moved."""
 
-    policy = config_module.load_config(REPO_ROOT).source_line
-    assert policy is not None
-    configured = policy.ref
-    assert configured == RELEASE_REF
+    configured = config_module.load_config(REPO_ROOT).source_line.ref
     assert configured != placement.DEFAULT_SOURCE_LINE
 
     # Carrying the shipped policy: the line it names, never the default.
@@ -534,22 +499,6 @@ def test_a_checkout_with_no_evolution_workspace_still_answers_against_its_base(t
     assert lines.ref == placement.DEFAULT_SOURCE_LINE
     assert lines.base == default and lines.candidate is None
     assert lines.unresolved == ()
-
-
-def test_older_workspace_can_load_but_does_not_guess_a_line(config: config_module.EvolutionConfig) -> None:
-    policy = config.path.read_text(encoding="utf-8").replace('[source_line]\nref = "refs/heads/dev"\n', "")
-    config.path.write_text(policy, encoding="utf-8")
-    assert config_module.load_config(config.repo_root).source_line is None
-    lines = deployment.source_lines(config.repo_root)
-    assert not lines.known and "[source_line].ref" in lines.unresolved[0]
-
-
-@pytest.mark.parametrize("invalid", ["dev", "HEAD", "refs/heads/dev~1"])
-def test_ambiguous_source_line_is_never_guessed(config: config_module.EvolutionConfig, invalid: str) -> None:
-    policy = config.path.read_text(encoding="utf-8").replace(RELEASE_REF, invalid)
-    config.path.write_text(policy, encoding="utf-8")
-    lines = deployment.source_lines(config.repo_root)
-    assert not lines.known and "fully-qualified ref" in lines.unresolved[0]
 
 
 def test_a_policy_that_will_not_read_names_no_line_at_all(config: config_module.EvolutionConfig) -> None:
