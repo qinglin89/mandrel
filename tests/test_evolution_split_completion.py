@@ -5,8 +5,10 @@ from pathlib import Path
 
 import pytest
 from evolution_fixtures import (
+    RELEASE_REF,
     complete_task,
     git_repo,
+    git_rev,
     make_repo,
     write_closure,
     write_draft,
@@ -14,7 +16,7 @@ from evolution_fixtures import (
 )
 
 from mandrel import evolution
-from mandrel.evolution import analysis_task, experiments
+from mandrel.evolution import analysis_task, experiments, portfolio
 
 
 SOURCE = "2026-10-10-source"
@@ -120,7 +122,7 @@ def prepare_batch(config):
         BATCH,
         ["r1", "r2"],
         analysis_task_id=ANALYSIS,
-        runner_protocol_revision="v2.2.0",
+        runner_protocol_revision=git_rev(config.repo_root, RELEASE_REF),
     )
     directory.joinpath("findings.md").write_text("# Findings\n", encoding="utf-8")
     write_draft(config.batches_root, BATCH, "loader-fallback")
@@ -137,7 +139,7 @@ def test_split_analysis_waits_before_admitting_its_drafts(config):
     )
     write_task(config, TARGET)
 
-    with pytest.raises(evolution.BatchError, match="still in its analysis stage"):
+    with pytest.raises(evolution.StandingWork, match="still in its analysis stage"):
         experiments.create(config, ["loader-fallback"], now=NOW)
     assert not directory.joinpath("analysis-complete.json").exists()
 
@@ -146,7 +148,7 @@ def test_split_analysis_waits_before_admitting_its_drafts(config):
     assert directory.joinpath("analysis-complete.json").exists()
 
 
-def test_split_change_blocks_seal_until_successor_finishes(config):
+def test_split_change_blocks_seal_and_updates_observation_when_successor_finishes(config):
     prepare_batch(config)
     write_closure(config.batches_root, BATCH, analysis_task_id=ANALYSIS)
     admission = experiments.create(config, ["loader-fallback"], now=NOW)
@@ -160,8 +162,9 @@ def test_split_change_blocks_seal_until_successor_finishes(config):
     )
     complete_task(config, source.task_id)
     write_task(config, TARGET)
+    before = portfolio.index(config, now=NOW).snapshot
 
-    with pytest.raises(evolution.BatchError, match="still in flight"):
+    with pytest.raises(evolution.StandingWork, match="still in flight"):
         experiments.seal_round(config, now=NOW)
 
     # Re-running the original admission may repair its index, but must not
@@ -170,4 +173,7 @@ def test_split_change_blocks_seal_until_successor_finishes(config):
     assert source.task_id not in analysis_task.index_path(config).read_text(encoding="utf-8")
 
     complete_task(config, TARGET)
+    after = portfolio.index(config, now=NOW).snapshot
+    assert after.state_revision == before.state_revision
+    assert after.observations_revision != before.observations_revision
     assert experiments.seal_round(config, now=NOW).observed == (source.task_id,)
