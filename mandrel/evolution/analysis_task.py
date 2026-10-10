@@ -578,6 +578,7 @@ justified is a valid outcome (invariant 7).
   into the active pool as it stands, so it is a whole task file and the gate
   checks it as one: frontmatter opened and closed, declaring its own
   date-prefixed `id`, `status: pending`, `session-est: 0/<total>`,
+  `session-limit: <total + 3>`,
   `blockers: []` and an empty `claimed-by`; then `## Goal`, `## Scope`,
   `## Acceptance`, and an empty `## Session log`, each of those stated exactly
   once and standing at column 0, and no admission section of its own — admission
