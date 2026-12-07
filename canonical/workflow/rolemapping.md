@@ -54,6 +54,7 @@ Turn detection is stateless; attaching to any task state is fully supported:
 | Task state at attach | First action |
 |---|---|
 | missing `session-limit` on a legacy task | mechanically freeze then-current `session-est` total + 3, then select the action below; never infer an unavailable original estimate |
+| any status but `completed`, `blockers` names an active task file (task-id entry, not archived) | dependency wait (runbook §2): no session of any kind, nothing asked; end with the dependency-wait ending. The caller never edits `blockers`; the wait ends when the id is removed, normally by close-out reconciliation |
 | recorded `## Split` (`preparing` / `ready`), including completed/archived source | resume or verify split before normal dev/review, subject to genuine blockers and standing unresolved disputes |
 | finished review boundary at `in_progress`, latest verdict `pass`, no pending dev entries/open fix set, current at least `session-limit` | reserve `Phase: preparing`, then split after verifying remaining work; completed tasks still close out normally |
 | frontmatter `fix-set: open` (+ latest verdict changes-requested) | dev remediation turn (fix set still open; re-review deferred). The flag without an open remediation → ignored with a warning, normal dispatch |
@@ -62,7 +63,7 @@ Turn detection is stateless; attaching to any task state is fully supported:
 | `final_review` + unreviewed dev entries | review turn (final gate) |
 | `final_review`, all reviewed, latest verdict changes-requested | dev remediation turn (status stays `final_review`) |
 | `final_review`, all reviewed, no verdict-driven handback | ruling prompt (runbook §4.6) |
-| `blocked` | blocker prompt → resume (runbook §4.4); resumable only when the executor can reopen the `claimed-by` conversation — otherwise unblock manually first |
+| `blocked` | blocker prompt → resume (runbook §4.4); resumable only when the executor can reopen the `claimed-by` conversation — otherwise nothing is asked: show blockers plus the manual-unblock guidance and end with the manual-unblock ending; unblock manually first |
 | `completed` without Split | close-out |
 
 Group budgets are continuous across attach: counting re-scans ALL review

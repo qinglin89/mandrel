@@ -36,26 +36,44 @@ Decision order per iteration (re-parse the task file first):
 
 1. `status: completed` without a Split transfer → **close-out** (the closeout skill,
    `.ai-protocol/workflow/skills/closeout.md`), then stop.
-2. `status: blocked` → **surface the blocker to the human**, then resume the
-   blocked conversation with the answer (§4.3). A blocked Split resumes its
-   original split conversation, preserving the reservation and Target.
-3. A recorded `## Split` (`Phase: preparing` or `ready`, including a completed
+2. Any status but `completed`, with a `blockers` task-id entry naming an
+   active task (its file still in `.ai-tasks/`, not archived; `external:`
+   entries do not count) → **dependency wait**: start no session for the
+   task — no dev, review, split, or blocked resume — and ask the human
+   nothing. Report the ids waited on and stop with the dependency-wait
+   ending. The caller never edits `blockers`. The wait ends once the named
+   task is archived (its close-out reconciliation then removes the id, §4.7)
+   or the id is removed from `blockers`. An entry naming the task itself, or
+   naming no active or archived task, is malformed: stop with an error
+   instead.
+3. `status: blocked` → **surface the blocker to the human**, then resume the
+   blocked conversation with the answer (§4.4) — only when this executor can
+   reopen the `claimed-by` conversation; otherwise ask nothing and stop with
+   the manual-unblock ending (§4.4). A blocked Split resumes its original
+   split conversation, preserving the reservation and Target.
+4. A recorded `## Split` (`Phase: preparing` or `ready`, including a completed
    or already archived source needing verification) → **split
    session**, resuming the reserved transfer rather than normal work. A
    standing unresolved human dispute must be ruled on before closure.
-4. A finished review boundary at `in_progress` whose latest verdict is `pass`,
+5. A finished review boundary at `in_progress` whose latest verdict is `pass`,
    no pending dev entries/open fix set, and dev `session-est` current **at least**
    `session-limit` → **split session**. Reserve `Phase: preparing` first; the
    skill inventories remaining work before creating a successor. `final_review`
    never initiates a new split; an ordinary `completed` task took step 1.
-5. Any dev session-log entry not yet named by a `review of <sid>` entry →
+6. Any dev session-log entry not yet named by a `review of <sid>` entry →
    **review turn** (one review session covers the whole pending set) —
    UNLESS the frontmatter declares `fix-set: open` (see §3).
-6. `status: final_review` with nothing pending → the last review didn't
+7. `status: final_review` with nothing pending → the last review didn't
    conclude; **ask the human for a ruling**, then dispatch a fresh review
    with it (§4.6).
-7. Otherwise (`in_progress`/`pending`, nothing awaiting review) → **dev
+8. Otherwise (`in_progress`/`pending`, nothing awaiting review) → **dev
    turn**.
+
+Steps 2 and 3 can end a run without any session. Each such stop is its own
+**not-dispatchable ending** — dependency wait, or manual unblock — which a
+caller must keep distinguishable from both an error and finished work (the
+orchestrator's exit codes and log lines: its README, §2). A human executor
+simply starts no session for the task.
 
 Typical full cycle: dev advances scope (`in_progress`) → review of that
 session (interim) → dev remediation of the findings → re-review of the group
@@ -133,6 +151,13 @@ escalation pauses the loop for a binding human answer.
    instructions to restore the pre-blocked status (the left side of
    `→ blocked` in its entry heading), clear `blockers`, and continue. Any
    session kind may block; the resumed session keeps its own role.
+   Ask only when this executor can reopen the conversation `claimed-by`
+   names. When it cannot — an empty claim, or an id it knows it cannot
+   reopen — ask nothing: show the same context plus the manual-unblock
+   instruction (answer the blocker in the conversation that blocked, or edit
+   the task file: restore the pre-blocked status and clear `blockers`) and
+   stop with the manual-unblock ending. A resume never opens a new
+   conversation in place of the blocked one.
 5. **Convergence budget / disputes**: after a `changes-requested` review,
    count the `changes-requested` review entries sharing the same `Group:`
    anchor — counting re-scans ALL review entries in the file, including
@@ -201,14 +226,15 @@ escalation pauses the loop for a binding human answer.
 
 ## 6. Manual execution (human as orchestrator)
 
-A human runs the same loop with no orchestrator: pick the turn per §2, invoke
-the verb (`task <id>` / `review <id>` — the loader carries the verb→contract
-mapping), deliver the role contract at invocation, verify on return per the
-postcheck contract, count budgets per §4.5, and make the escalation decisions
-inline. The eager substrate (loader, conduct, schemas, memory set)
-self-assembles via hooks/imports; the role contract does NOT ride ambient
-context — the human caller delivers it on the activation channel,
-byte-equivalent to the orchestrator's wrapper injection, either way:
+A human runs the same loop with no orchestrator: pick the turn per §2 (a
+dependency wait or an unreopenable blocked conversation means no session for
+the task: §2 steps 2–3, §4.4), invoke the verb (`task <id>` / `review <id>` —
+the loader carries the verb→contract mapping), deliver the role contract at
+invocation, verify on return per the postcheck contract, count budgets per
+§4.5, and make the escalation decisions inline. The eager substrate
+(loader, conduct, schemas, memory set) self-assembles via hooks/imports; the
+role contract does NOT ride ambient context — the human caller delivers it
+on the activation channel, byte-equivalent to the orchestrator's wrapper injection, either way:
 
 - `/invoke <role> <task-id>` — skill; reads the deployed contract file (for
   dev it applies the taskfile §3 mode predicate and reads exactly one

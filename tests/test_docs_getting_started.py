@@ -182,6 +182,7 @@ def test_annotated_turn_selection_matches_the_runbook_order() -> None:
     rules = re.findall(r"^(\d+)\. (.*)$", order.group(1), re.MULTILINE)
     prefixes = (
         "`status: completed` without a Split transfer",
+        "Any status but `completed`",
         "`status: blocked`",
         "A recorded `## Split`",
         "A finished review boundary",
@@ -189,7 +190,7 @@ def test_annotated_turn_selection_matches_the_runbook_order() -> None:
         "`status: final_review`",
         "Otherwise",
     )
-    assert [number for number, _rule in rules] == [str(n) for n in range(1, 8)]
+    assert [number for number, _rule in rules] == [str(n) for n in range(1, 9)]
     assert all(rule.startswith(prefix) for (_number, rule), prefix in zip(rules, prefixes)), (
         "runbook turn selection changed; update the annotated routing table "
         "alongside the authoritative order"
@@ -205,6 +206,7 @@ def test_annotated_turn_selection_matches_the_runbook_order() -> None:
     conditions = [condition for condition, _action in rows if condition != "---"]
     assert conditions == [
         "`status: completed` without a Split transfer",
+        "any status but `completed`, and `blockers` names an active task",
         "`status: blocked`",
         "recorded `## Split` with `Phase: preparing` or `ready`",
         "finished review boundary, `in_progress`, latest `pass`, current at least `session-limit`",
@@ -221,15 +223,25 @@ def test_annotated_turn_selection_matches_the_runbook_order() -> None:
         "the walkthrough must route a task still sitting at `completed` into "
         "close-out; it is the close-out trigger, not a finished state"
     )
-    assert all("/split-task <id>" in rows[index][1] for index in (2, 3)), (
+    assert rows[1][1].startswith("**nothing — a dependency wait.**") and (
+        "no session" in rows[1][1]
+    ), (
+        "a declared dependency on an active task starts no session of any "
+        "kind, on a pending task as much as a blocked one (runbook §2 rule 2)"
+    )
+    assert "`claimed-by`" in rows[2][1] and "unblock by hand" in rows[2][1], (
+        "a blocked conversation nobody can reopen is not asked; the walkthrough "
+        "must say to unblock by hand (runbook §2 rule 3, §4.4)"
+    )
+    assert all("/split-task <id>" in rows[index][1] for index in (3, 4)), (
         "both interrupted transfer recovery and the completed-review budget "
         "boundary must dispatch split before ordinary dev/review work"
     )
-    assert "`in_progress`" in rules[3][1] and "`pass`" in rules[3][1], (
+    assert "`in_progress`" in rules[4][1] and "`pass`" in rules[4][1], (
         "new splitting requires an interim pass with the task still in progress; "
         "final-review and failed-review work must follow ordinary routing"
     )
-    assert "fix-set: open" in rows[4][1] and "/invoke dev <id>" in rows[4][1], (
+    assert "fix-set: open" in rows[5][1] and "/invoke dev <id>" in rows[5][1], (
         "the review-boundary budget must preserve open-fix-set remediation "
         "continuation instead of splitting or reviewing a partial fix set"
     )
