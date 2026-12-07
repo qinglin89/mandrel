@@ -3,7 +3,7 @@
 # the loaded context itself. Non-blocking — it injects a reminder and the model
 # decides when to act.
 #
-# Two independent checks, both fail-open:
+# Three independent checks, all fail-open:
 #   1. Housekeeping flag (.ai/.housekeeping-pending) → hint /ai-housekeeping.
 #   2. Eager entrypoint consistency. Claude loads the eager memory set through
 #      static CLAUDE.md @imports, which cannot resolve entrypoints dynamically
@@ -12,6 +12,11 @@
 #      pre-upgrade path until the next deploy re-derives it, and a missing
 #      @import is silently ignored by Claude Code — the eager doc just goes
 #      absent with no error. This check names that gap out loud.
+#   3. Active task set size. Session-end reconciliation and task-completion
+#      close-out each audit every active task file, so a set grown past what
+#      one session can read is named here (warning only; thresholds
+#      overridable by environment). Mirrored in the cursor/codex
+#      session-start hooks.
 #
 # The deployment tool performs the same check as `stale eager import` /
 # `ambiguous memory entrypoint` drift; this hook covers the window between a
@@ -117,8 +122,42 @@ if [ -f "$FLAG" ]; then
   hk_issues=$(cat "$FLAG" 2>/dev/null || true)
 fi
 
-if [ ! -f "$FLAG" ] && [ -z "$warnings" ]; then
-  log "no-housekeeping-flag no-entrypoint-drift → no-op"
+# --- active task set size ----------------------------------------------------
+
+# Warning text when the active task files (.ai-tasks/*.md except index.md; the
+# archive is not active) exceed either threshold; empty output otherwise.
+# Identical in the cursor/codex session-start hooks
+# (tests/test_session_start_active_tasks.py).
+active_tasks_warning() {
+  local max_files="${AI_TASKS_WARN_FILES:-15}" max_kb="${AI_TASKS_WARN_KB:-200}"
+  local n=0 bytes=0 kb f size
+  case "$max_files" in ''|*[!0-9]*) max_files=15 ;; esac
+  case "$max_kb" in ''|*[!0-9]*) max_kb=200 ;; esac
+  max_files=$((10#$max_files))
+  max_kb=$((10#$max_kb))
+  [ -d ".ai-tasks" ] || return 0
+  for f in .ai-tasks/*.md; do
+    [ -f "$f" ] || continue
+    case "$f" in .ai-tasks/index.md) continue ;; esac
+    size=$(wc -c 2>/dev/null < "$f" | tr -d '[:space:]' || true)
+    n=$((n + 1))
+    bytes=$((bytes + ${size:-0}))
+  done
+  if [ "$n" -le "$max_files" ] && [ "$bytes" -le $((max_kb * 1024)) ]; then
+    return 0
+  fi
+  kb=$(( (bytes + 1023) / 1024 ))
+  printf '%s\n' "ACTIVE TASK SET WARNING: .ai-tasks/ holds ${n} active task file(s), ${kb} KB in total (warning above ${max_files} files or ${max_kb} KB; set AI_TASKS_WARN_FILES / AI_TASKS_WARN_KB to change).
+
+Session-end reconciliation and task-completion close-out each audit every active task file, so a set this large may not fit in one session's audit. This is a warning only: nothing is blocked and both procedures are unchanged. Whether to reduce the active set is the human's call.
+
+INSTRUCTION TO ASSISTANT: Before responding to the user's first request this session, prepend a one-line notice exactly: '⚠️  Active task set is large (${n} files, ${kb} KB) — see session-start warning.' Do not block the user's task; surface it once, then proceed normally."
+}
+
+active_warning="$(active_tasks_warning || true)"
+
+if [ ! -f "$FLAG" ] && [ -z "$warnings" ] && [ -z "$active_warning" ]; then
+  log "no-housekeeping-flag no-entrypoint-drift no-active-set-warning → no-op"
   exit 0
 fi
 
@@ -144,6 +183,11 @@ INSTRUCTION TO ASSISTANT: Before responding to the user's first request this ses
 "
 fi
 
+if [ -n "$active_warning" ]; then
+  if [ -n "$ctx" ]; then ctx+=$'\n'; fi
+  ctx+="${active_warning}"$'\n'
+fi
+
 emit() {
   if command -v jq >/dev/null 2>&1; then
     jq -n --arg ctx "$1" \
@@ -155,7 +199,7 @@ emit() {
   fi
 }
 
-log "housekeeping=${hk_count} entrypoint-warnings=$(printf '%s' "$warnings" | grep -c '^-' || true) → hint"
+log "housekeeping=${hk_count} entrypoint-warnings=$(printf '%s' "$warnings" | grep -c '^-' || true) active-set-warning=$([ -n "$active_warning" ] && echo yes || echo no) → hint"
 emit "$ctx"
 
 exit 0

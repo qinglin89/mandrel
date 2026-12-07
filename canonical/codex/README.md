@@ -10,7 +10,7 @@ touches none of the shared or other-tool files.
 | File | Role |
 | --- | --- |
 | `config.toml` | Project-layer Codex config; registers the two lifecycle hooks. |
-| `hooks/session-start.sh` | `SessionStart` hook — injects session-id + protocol docs + eager `.ai/` set + housekeeping hint via `additionalContext`. Port of `.cursor/hooks/session-start.sh`. |
+| `hooks/session-start.sh` | `SessionStart` hook — injects session-id + protocol docs + eager `.ai/` set + housekeeping hint + active-task-set warning via `additionalContext`. Port of `.cursor/hooks/session-start.sh`. |
 | `hooks/stop-context-check.sh` | `Stop` hook — enforces the session-end discipline (clean tree → session-log → status), triggers `ai-sync-v2` on `completed`. Port of `.cursor/hooks/stop-context-check.sh`. |
 | `review-workflow.md` | Pointer to the canonical review contract `.ai-protocol/protocols/review.md` (single-sourced across Cursor/Codex/orchestrator). |
 

@@ -293,6 +293,18 @@ a redeploy that changes it. Mandrel renders `.codex/config.toml` with absolute
 paths to the two hook scripts; move or re-clone the repository and redeploy
 before relying on those hooks.
 
+### Active task set warning
+
+Session-end reconciliation and task-completion close-out each read every
+active task file, so a large active set makes both expensive and easy to
+truncate. The session-start hook of every tool counts `.ai-tasks/*.md`
+(excluding `index.md` and `archive/`) and, above **15 files or 200 KB** in
+total, adds one summary line and a warning to the session context. Below both
+thresholds it adds nothing. It never blocks a session or changes either
+procedure. Set `AI_TASKS_WARN_FILES` and `AI_TASKS_WARN_KB` (non-negative
+integers) in the environment the tool starts hooks from to move the
+thresholds; any other value falls back to the defaults.
+
 ## Evolution
 
 `evolution/README.md` is the normative contract for changing the canonical

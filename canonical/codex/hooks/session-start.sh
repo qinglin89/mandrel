@@ -27,6 +27,9 @@
 #      overview/architecture/design/conventions entrypoints (resolved from
 #      .ai/index.md routing; .md vs /index.md fallback), .ai-tasks/index.md.
 #   5. Housekeeping reminder when .ai/.housekeeping-pending exists.
+#   6. Active task set warning when .ai-tasks/ holds more active task files,
+#      or more bytes of them, than one session's audit comfortably covers
+#      (session-end reconciliation and close-out read every one).
 #
 # Fail-open: missing files are skipped; jq failure exits 0 with no output.
 
@@ -167,7 +170,47 @@ INSTRUCTION TO ASSISTANT: Before responding to the user's first request this ses
 "
 fi
 
-log "source=${source:-?} files=${loaded}/${#EAGER_FILES[@]} housekeeping=${hk} → inject"
+# Active task set warning (ported from session-start-housekeeping-check.sh).
+# Warning text when the active task files (.ai-tasks/*.md except index.md; the
+# archive is not active) exceed either threshold; empty output otherwise.
+# Identical in all three session-start hooks
+# (tests/test_session_start_active_tasks.py).
+active_tasks_warning() {
+  local max_files="${AI_TASKS_WARN_FILES:-15}" max_kb="${AI_TASKS_WARN_KB:-200}"
+  local n=0 bytes=0 kb f size
+  case "$max_files" in ''|*[!0-9]*) max_files=15 ;; esac
+  case "$max_kb" in ''|*[!0-9]*) max_kb=200 ;; esac
+  max_files=$((10#$max_files))
+  max_kb=$((10#$max_kb))
+  [ -d ".ai-tasks" ] || return 0
+  for f in .ai-tasks/*.md; do
+    [ -f "$f" ] || continue
+    case "$f" in .ai-tasks/index.md) continue ;; esac
+    size=$(wc -c 2>/dev/null < "$f" | tr -d '[:space:]' || true)
+    n=$((n + 1))
+    bytes=$((bytes + ${size:-0}))
+  done
+  if [ "$n" -le "$max_files" ] && [ "$bytes" -le $((max_kb * 1024)) ]; then
+    return 0
+  fi
+  kb=$(( (bytes + 1023) / 1024 ))
+  printf '%s\n' "ACTIVE TASK SET WARNING: .ai-tasks/ holds ${n} active task file(s), ${kb} KB in total (warning above ${max_files} files or ${max_kb} KB; set AI_TASKS_WARN_FILES / AI_TASKS_WARN_KB to change).
+
+Session-end reconciliation and task-completion close-out each audit every active task file, so a set this large may not fit in one session's audit. This is a warning only: nothing is blocked and both procedures are unchanged. Whether to reduce the active set is the human's call.
+
+INSTRUCTION TO ASSISTANT: Before responding to the user's first request this session, prepend a one-line notice exactly: '⚠️  Active task set is large (${n} files, ${kb} KB) — see session-start warning.' Do not block the user's task; surface it once, then proceed normally."
+}
+
+active_warning="$(active_tasks_warning || true)"
+active="ok"
+if [ -n "$active_warning" ]; then
+  active="warn"
+  ctx+="
+${active_warning}
+"
+fi
+
+log "source=${source:-?} files=${loaded}/${#EAGER_FILES[@]} housekeeping=${hk} active-set=${active} → inject"
 
 jq -n --arg ctx "$ctx" \
   '{hookSpecificOutput: {hookEventName: "SessionStart", additionalContext: $ctx}}' \

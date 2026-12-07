@@ -142,8 +142,9 @@ different context-assembly mechanisms.
 Notes that matter in practice:
 
 - **The Cursor and Codex hooks are ports of each other.** Same eager set, same
-  resolution order, same housekeeping hint; only the stdin/stdout JSON shape
-  differs. The Codex hook additionally self-gates on the deployed protocol
+  resolution order, same housekeeping hint and active-task-set warning; only
+  the stdin/stdout JSON shape differs. Claude's session-start hook carries the
+  same warning, so every tool's session hears it. The Codex hook additionally self-gates on the deployed protocol
   marker (`.ai-protocol/protocols/conduct.md`), so it stays a silent no-op in
   unrelated repos even when promoted to user scope — the documented fallback
   when project-scope hooks don't fire in the TUI.
