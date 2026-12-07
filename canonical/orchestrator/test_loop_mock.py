@@ -3182,6 +3182,307 @@ def scenario_53_split_new_reservation_guard(repo: Path) -> None:
     print("scenario 53 (fresh split admission refuses CR and lifecycle-only states): PASS")
 
 
+# -- dependency wait and unresumable blocked tasks (scenarios 54-56) ---------
+#
+# Wrappers tell these endings apart by exit code, so the literals are pinned
+# here rather than read back from the module under test.
+EXIT_DEPENDENCY_WAIT = 3
+EXIT_MANUAL_UNBLOCK = 4
+DEP_ID = "2026-02-01-dependency-task"
+WAITER_ID = "2026-02-01-waiting-task"
+BLOCKED_ID = "2026-02-02-blocked-task"
+
+
+def write_task(repo: Path, tid: str, *, status: str = "pending",
+               blockers: str = "[]", claimed: str = "", log: str = "",
+               extra: str = "") -> Path:
+    p = repo / ".ai-tasks" / f"{tid}.md"
+    p.write_text(f"""---
+id: {tid}
+status: {status}
+session-est: 0/1
+session-limit: 4
+blockers: {blockers}
+claimed-by: {claimed}
+---
+
+# {tid}
+
+{extra}## Session log
+{log}""")
+    return p
+
+
+def refuse_ask(banner: str, kind: str = "") -> str:
+    raise AssertionError(f"must not ask the human ({kind}): {banner[:300]}")
+
+
+def loop_exit_code(orch: o.Orchestrator) -> int | str | None:
+    try:
+        orch.loop()
+    except SystemExit as e:
+        return e.code
+    raise AssertionError("loop must end with an explicit exit, not return")
+
+
+def task_orch(tid: str, **kw) -> o.Orchestrator:
+    orch = o.Orchestrator(tid, "mock-dev-model", "mock-review-model",
+                          api_key=None, once=True, max_sessions=10, **kw)
+    orch.log_file = Path(tempfile.mkstemp(suffix=".log")[1])
+    orch.ask_human = refuse_ask
+    return orch
+
+
+@contextlib.contextmanager
+def no_cli_runs():
+    """cc-codex scenarios must never spawn a real `claude`/`codex`."""
+    original = o.CliSession.turn
+
+    def refuse(self, prompt: str) -> o.TurnResult:
+        raise AssertionError(f"no CLI session may run here: {self.tool} "
+                             f"sid={self.sid!r}")
+
+    o.CliSession.turn = refuse
+    try:
+        yield
+    finally:
+        o.CliSession.turn = original
+
+
+def scenario_54_dependency_wait(repo: Path) -> None:
+    """A task-id entry in `blockers` is a declared dependency on a pending
+    task too, not only a blocked one. While it names an active task file the
+    caller starts no session, asks nothing, and ends with the dependency-wait
+    exit; once close-out reconciliation removes the archived id, the task is
+    an ordinary dev turn."""
+    write_task(repo, DEP_ID)
+    p = write_task(repo, WAITER_ID, blockers=f"[{DEP_ID}]")
+    before = p.read_bytes()
+    n_prompts, n_created = len(FakeAgent.prompts), len(FakeAgent.created)
+    FakeAgent.script = []
+    orch = task_orch(WAITER_ID)
+    code = loop_exit_code(orch)
+    assert code == EXIT_DEPENDENCY_WAIT, code
+    log = orch.log_file.read_text()
+    assert f"dependency wait: waiting on {DEP_ID}" in log, log
+    assert f"(exit {EXIT_DEPENDENCY_WAIT})" in log, log
+    assert "session start:" not in log, "a dependency wait starts no session"
+    assert (len(FakeAgent.prompts), len(FakeAgent.created)) \
+        == (n_prompts, n_created), "no agent may be created or prompted"
+    assert p.read_bytes() == before, "the caller never edits the waiting task"
+
+    # A blocked task with a human question AND an active dependency: the
+    # question cannot be acted on until the dependency is archived, so the
+    # caller asks nothing (a resume would start a session for the task).
+    p = write_task(
+        repo, WAITER_ID, status="blocked",
+        blockers=f"[{DEP_ID}, external:which API version?]",
+        claimed="dev-wait-0001@2026-02-01T00:00:00Z",
+        log="\n### 2026-02-01 / dev-wait-0001 / (in_progress → blocked)\n"
+            "- Done: adapter stubbed\n- Next: wire the API\n"
+            "- Open: which API version?\n")
+    orch = task_orch(WAITER_ID)
+    orch.backend.resume_session = lambda sid, role: (_ for _ in ()).throw(
+        AssertionError("a dependency wait must not resume the blocked sid"))
+    assert loop_exit_code(orch) == EXIT_DEPENDENCY_WAIT
+    assert f"dependency wait: waiting on {DEP_ID}" in orch.log_file.read_text()
+
+    # A completed task still closes out: completion already happened, and the
+    # native hook chain would run that close-out in-session anyway.
+    completed = task_orch(WAITER_ID)
+    write_task(repo, WAITER_ID, status="completed", blockers=f"[{DEP_ID}]")
+    closed: list[bool] = []
+    completed.close_out = lambda: closed.append(True)
+    completed.loop()
+    assert closed == [True], "dependency wait must not hold back close-out"
+
+    # Malformed: an entry naming no active or archived task fails closed with
+    # an error exit — neither a wait (nothing will ever archive it) nor a
+    # dispatch (the declared dependency may be real but misspelled).
+    write_task(repo, WAITER_ID, blockers="[2026-02-01-no-such-task]")
+    code = loop_exit_code(task_orch(WAITER_ID))
+    assert isinstance(code, str) and "2026-02-01-no-such-task" in code \
+        and "names no active or archived task" in code, code
+    write_task(repo, WAITER_ID, blockers=f"[{WAITER_ID}]")
+    code = loop_exit_code(task_orch(WAITER_ID))
+    assert isinstance(code, str) and "names the task itself" in code, code
+
+    # The dependency is archived. Until close-out reconciliation removes the
+    # id it is satisfied, never waited on; after removal the task is simply
+    # dispatchable (no new status, no caller write).
+    archive = repo / ".ai-tasks" / "archive"
+    archive.mkdir(exist_ok=True)
+    (repo / ".ai-tasks" / f"{DEP_ID}.md").rename(archive / f"{DEP_ID}.md")
+    p = write_task(repo, WAITER_ID, blockers=f"[{DEP_ID}]")
+    assert task_orch(WAITER_ID).active_dependencies(o.parse_task(p)) == [], \
+        "an archived dependency is satisfied"
+    p = write_task(repo, WAITER_ID, blockers="[]")
+
+    def dev(agent: FakeAgent, prompt: str) -> None:
+        assert f"task {WAITER_ID}" in prompt, prompt[:400]
+        bump_est(p, agent)
+        t = o.re.sub(r"^status:.*$", "status: in_progress", p.read_text(),
+                     flags=o.re.MULTILINE)
+        p.write_text(t + (f"\n### 2026-02-01 / {agent.agent_id} / "
+                          "(pending → in_progress)\n- Done: wired the API\n"
+                          "- Next: review\n- Open: none\n"))
+
+    FakeAgent.script = [dev]
+    orch = task_orch(WAITER_ID)
+    orch.loop()
+    assert not FakeAgent.script, "the unblocked task must get its dev turn"
+    assert o.parse_task(p).status == "in_progress"
+    assert "dependency wait" not in orch.log_file.read_text()
+    print("scenario 54 (task-id blockers: dependency wait exit, no question, "
+          "dispatch once removed): PASS")
+
+
+def blocked_without_claim(repo: Path, *, claimed: str = "",
+                          extra: str = "") -> Path:
+    return write_task(
+        repo, BLOCKED_ID, status="blocked",
+        blockers="[external:keep the legacy shim or drop it?]",
+        claimed=claimed, extra=extra,
+        log="\n### 2026-02-02 / manual-0001 / (in_progress → blocked)\n"
+            "- Done: shim isolated\n- Next: apply the ruling\n"
+            "- Open: keep the legacy shim or drop it?\n")
+
+
+def scenario_55_blocked_unresumable_claim(repo: Path) -> None:
+    """A blocked task whose `claimed-by` this run cannot reopen asks nothing:
+    it prints the blockers plus the manual-unblock guidance and ends with the
+    manual-unblock exit, on every backend. Resuming an empty id is an error
+    at the backend boundary — never a silently fresh conversation."""
+    backends = {
+        "cursor": None,
+        "cc-codex/claude": ("claude", "claude-opus-5", "max",
+                            "codex", "gpt-5.5", "xhigh"),
+        "cc-codex/codex": ("codex", "gpt-5.5", "xhigh",
+                           "claude", "claude-opus-5", "max"),
+    }
+    with no_cli_runs():
+        for name, agents in backends.items():
+            p = blocked_without_claim(repo)
+            before = p.read_bytes()
+            sessions_before = o._session_map_load()
+            n_prompts = len(FakeAgent.prompts)
+            orch = task_orch(BLOCKED_ID)
+            if agents:
+                orch.backend = o.CliBackend(orch, *agents)
+            else:
+                orch.backend.resume_session = (
+                    lambda sid, role: (_ for _ in ()).throw(AssertionError(
+                        f"resume must not be attempted for {sid!r}")))
+            code = loop_exit_code(orch)
+            assert code == EXIT_MANUAL_UNBLOCK, (name, code)
+            log = orch.log_file.read_text()
+            assert "keep the legacy shim or drop it?" in log, (name, log)
+            assert "unblock manually" in log, (name, log)
+            assert "manual unblock needed: claimed-by names no session" in log \
+                and f"(exit {EXIT_MANUAL_UNBLOCK})" in log, (name, log)
+            assert "HUMAN INPUT NEEDED" not in log, name
+            assert p.read_bytes() == before, name
+            assert o._session_map_load() == sessions_before, \
+                f"{name}: nothing may be registered for an empty claim"
+            assert len(FakeAgent.prompts) == n_prompts, name
+
+            backend = (o.CliBackend(orch, *agents) if agents
+                       else o.CursorBackend(orch, "m", "m", None))
+            for sid in ("", "   "):
+                try:
+                    backend.resume_session(sid, "dev")
+                    raise AssertionError(f"{name}: resume({sid!r}) must raise")
+                except o.SessionStartError as err:
+                    assert "no session" in str(err), (name, err)
+
+    # The session classes hold the same line on their own: a claude resume
+    # needs an id, and a codex turn after the first never falls back to a
+    # fresh `codex exec` when no id was captured.
+    orch = task_orch(BLOCKED_ID)
+    try:
+        o.ClaudeSession(orch, "claude-opus-5", "max", sid="", resume=True)
+        raise AssertionError("ClaudeSession must refuse an empty resume id")
+    except o.SessionStartError as err:
+        assert "no session" in str(err), err
+    xs = o.CodexSession(orch, "gpt-5.5", "xhigh")
+    xs.first_turn = False
+    try:
+        xs._argv("CONTINUE")
+        raise AssertionError("a codex continuation without an id must raise")
+    except o.SessionStartError as err:
+        assert "no session" in str(err), err
+
+    # A record this run cannot honor is the same ending, decided before the
+    # question rather than after the human has typed an answer.
+    legacy = o._session_map_load()
+    legacy["legacy-cx"] = {"tool": "codex", "native_id": "legacy-cx"}
+    o.SESSION_MAP.parent.mkdir(parents=True, exist_ok=True)
+    o.SESSION_MAP.write_text(json.dumps(legacy))
+    blocked_without_claim(repo, claimed="legacy-cx@2026-02-02T00:00:00Z")
+    with no_cli_runs():
+        orch = task_orch(BLOCKED_ID)
+        orch.backend = o.CliBackend(orch, *backends["cc-codex/claude"])
+        assert loop_exit_code(orch) == EXIT_MANUAL_UNBLOCK
+    log = orch.log_file.read_text()
+    assert "--dev-agent codex" in log and "manual unblock needed" in log, log
+
+    # A blocked split transfer with no claimed conversation: same ending.
+    marker = ("## Split\n\n- Phase: preparing\n"
+              "- Reason: interim review pass at 5 dev sessions, limit 5\n\n")
+    blocked_without_claim(repo, extra=marker)
+    orch = task_orch(BLOCKED_ID)
+    orch.backend.resume_session = lambda sid, role: (_ for _ in ()).throw(
+        AssertionError("a blocked split with no claim must not resume"))
+    assert loop_exit_code(orch) == EXIT_MANUAL_UNBLOCK
+    assert "manual unblock needed: claimed-by names no session" \
+        in orch.log_file.read_text()
+    print("scenario 55 (blocked, unresumable claim → no question, guidance, "
+          "manual-unblock exit on every backend): PASS")
+
+
+def scenario_56_blocked_resumable_cli_claim(repo: Path) -> None:
+    """A recorded cc-codex claim keeps the existing path: the human is asked,
+    then the SAME conversation is resumed with the answer."""
+    sid = "cc-blocked-0001"
+    o._session_map_register(sid, "claude", sid, "claude-opus-5", "max")
+    p = blocked_without_claim(repo, claimed=f"{sid}@2026-02-02T00:00:00Z")
+    p.write_text(p.read_text().replace("/ manual-0001 /", f"/ {sid} /"))
+    asked: list[str] = []
+    resumed: list[tuple[str, bool, str]] = []
+
+    def ask(banner: str, kind: str = "") -> str:
+        assert kind == "blocked", kind
+        asked.append(banner)
+        return "drop the shim"
+
+    def resumed_turn(self, prompt: str) -> o.TurnResult:
+        resumed.append((self.sid, getattr(self, "resume", False), prompt))
+        t = o.re.sub(r"^status:.*$", "status: in_progress", p.read_text(),
+                     flags=o.re.MULTILINE)
+        p.write_text(o.re.sub(r"^blockers:.*$", "blockers: []", t,
+                              flags=o.re.MULTILINE))
+        return o.TurnResult(status="finished")
+
+    original = o.CliSession.turn
+    o.CliSession.turn = resumed_turn
+    try:
+        orch = task_orch(BLOCKED_ID)
+        orch.ask_human = ask
+        orch.backend = o.CliBackend(orch, "claude", "claude-opus-5", "max",
+                                    "codex", "gpt-5.5", "xhigh")
+        orch.handle_blocked()
+    finally:
+        o.CliSession.turn = original
+    assert len(asked) == 1 and f"BLOCKED by dev session {sid}" in asked[0]
+    assert len(resumed) == 1, resumed
+    assert resumed[0][:2] == (sid, True), resumed[0][:2]
+    assert "drop the shim" in resumed[0][2]
+    assert o.parse_task(p).status == "in_progress"
+    assert "manual unblock needed" not in orch.log_file.read_text()
+    print("scenario 56 (blocked, recorded cc-codex claim → unchanged "
+          "ask-then-resume): PASS")
+
+
 @contextlib.contextmanager
 def isolated_mock_repo():
     repo = make_repo()
@@ -3270,6 +3571,12 @@ def main() -> None:
         scenario_52_split_partial_review_batch(repo)
     with isolated_mock_repo() as repo:
         scenario_53_split_new_reservation_guard(repo)
+    with isolated_mock_repo() as repo:
+        scenario_54_dependency_wait(repo)
+    with isolated_mock_repo() as repo:
+        scenario_55_blocked_unresumable_claim(repo)
+    with isolated_mock_repo() as repo:
+        scenario_56_blocked_resumable_cli_claim(repo)
     print("\nALL MOCK-LOOP SCENARIOS PASSED")
 
 

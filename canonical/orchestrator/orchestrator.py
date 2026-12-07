@@ -26,7 +26,10 @@ Backends (--backend):
 Lifecycle the orchestrator owns (both backends):
   - post-session checks: clean tree, session-log entry, legal status per role
   - convergence-group budget counting (Group: field in review entries)
-  - blocked → surface question → resume with answer
+  - blockers naming an active task → dependency wait: no session, nothing
+    asked, exit 3
+  - blocked → surface question → resume with answer; when this run cannot
+    reopen the claimed conversation → guidance only, nothing asked, exit 4
   - completed → ai-sync-v2 close-out via the review agent → verify archive
   - session-limit at a reviewed boundary → split-task via dev configuration
     without a role → verify transfer/closeout and leave the successor pending
@@ -778,6 +781,11 @@ def resolve_launch_config(
 MAX_FOLLOWUPS = 3     # post-check violation round-trips per session
 GROUP_BUDGET = 2      # changes-requested RE-reviews per group (so 3 entries total)
 SESSION_LIMIT_BUFFER = 3  # frozen at intake / first legacy attach, not re-estimation
+# A run that ends without starting any session because the task cannot be
+# dispatched now gets its own exit code: neither an error (1; argparse uses 2)
+# nor finished work (0). Wrappers key on these (README §2, "Exit codes").
+EXIT_DEPENDENCY_WAIT = 3  # blockers name an active task file (runbook §2)
+EXIT_MANUAL_UNBLOCK = 4   # blocked, and this run cannot reopen claimed-by
 PLAN_GATE_BANNER_CHARS = 12_000
 # --plan-gate report artifact: a reply revises the plan-report by restating
 # it in full from this heading on; a reply that changes nothing must end
@@ -1313,6 +1321,12 @@ class SessionStartError(Exception):
     """The session could not be started at all (auth, bad model, ...)."""
 
 
+# Every backend refuses to "resume" without an id: each CLI/SDK would
+# otherwise open a brand-new conversation that holds only the resume prompt.
+NO_RESUME_ID = ("no session id to reopen — refusing to start a new "
+                "conversation in its place")
+
+
 class BackendSession:
     """One protocol session (a conversation that can take several turns:
     first prompt + followups). Subclasses own sid discovery and streaming."""
@@ -1559,7 +1573,16 @@ class CursorBackend:
         agent.__enter__()
         return CursorSession(self.orch, agent)
 
+    @staticmethod
+    def resume_problem(sid: str, role: str) -> str | None:
+        """Why ``sid`` cannot be reopened, when that is known before trying.
+        Only an empty id is: the SDK answers for any other by attempting."""
+        return None if sid.strip() else NO_RESUME_ID
+
     def resume_session(self, sid: str, role: str) -> CursorSession:
+        problem = self.resume_problem(sid, role)
+        if problem:
+            raise SessionStartError(problem)
         agent = Agent.resume(sid, self._options(role))
         agent.__enter__()
         return CursorSession(self.orch, agent)
@@ -1694,9 +1717,11 @@ class ClaudeSession(CliSession):
     def __init__(self, orch: "Orchestrator", model: str, effort: str,
                  sid: str | None = None, resume: bool = False) -> None:
         super().__init__(orch)
+        if resume and not (sid or "").strip():
+            raise SessionStartError(f"claude resume: {NO_RESUME_ID}")
         self.model = model
         self.effort = effort
-        self.sid = sid or str(uuid.uuid4())
+        self.sid = sid or str(uuid.uuid4())  # fresh sessions only (above)
         self.resume = resume
         _session_map_register(self.sid, "claude", self.sid,
                               self.model, self.effort)
@@ -1790,6 +1815,10 @@ class CodexSession(CliSession):
         self._codex_reconnect_in_progress = False
 
     def _argv(self, prompt: str) -> list[str]:
+        if not self.first_turn and not (self.sid or "").strip():
+            # A continuation whose thread id was never captured: the argv
+            # below would be a fresh `codex exec` holding only this prompt.
+            raise SessionStartError(f"codex continuation: {NO_RESUME_ID}")
         argv = ["codex", "exec", "--json", "-m", self.model,
                 "-c", f"model_reasoning_effort={self.effort}",
                 "-s", CODEX_SANDBOX, "--skip-git-repo-check"]
@@ -2016,6 +2045,35 @@ class CliBackend:
             return CodexSession(self.orch, model, effort)
         return ClaudeSession(self.orch, model, effort)
 
+    @staticmethod
+    def _recorded_pair(info: dict) -> tuple[str, str] | None:
+        model, effort = info.get("model"), info.get("effort")
+        if (isinstance(model, str) and model.strip()
+                and isinstance(effort, str) and effort.strip()):
+            return model, effort
+        return None
+
+    def resume_problem(self, sid: str, role: str) -> str | None:
+        """Why this run cannot reopen ``sid`` for ``role``, decided from the
+        id and its sessions.json record before any process starts; None when
+        it can try. An unrecorded id is still tried on the role's agent: a
+        manual session made in that CLI may well be reopenable there."""
+        if not sid.strip():
+            return NO_RESUME_ID
+        info = _session_map_load().get(sid)
+        tool = (info or {}).get("tool") or self._agent(role)
+        if tool not in CLI_AGENTS:
+            return f"unknown CLI session tool '{tool}' for {sid}"
+        if (info is not None and tool != self._agent(role)
+                and self._recorded_pair(info) is None):
+            return (f"sid {sid} was created in {tool}, but this run's {role} "
+                    f"agent is {self._agent(role)} and the record carries no "
+                    f"{tool} model/effort. This run's {role} pair belongs to "
+                    f"{self._agent(role)}'s namespace and {tool} would "
+                    f"reject it — rerun with --{role}-agent {tool}, or "
+                    f"continue that session manually in {tool}.")
+        return None
+
     def resume_session(self, sid: str, role: str) -> CliSession:
         # The recorded tool is authoritative: a session can only be resumed
         # in the CLI that created it, and the model/effort must come from
@@ -2024,10 +2082,11 @@ class CliBackend:
         # this role, its pair names a model the recorded CLI does not have
         # and an effort from the other axis, so the session resumes with the
         # parameters it was launched with instead.
+        problem = self.resume_problem(sid, role)
+        if problem:
+            raise SessionStartError(problem)
         info = _session_map_load().get(sid)
         tool = (info or {}).get("tool") or self._agent(role)
-        if tool not in CLI_AGENTS:
-            raise SessionStartError(f"unknown CLI session tool '{tool}' for {sid}")
         model, effort = self._params(role)
         if info is None:
             self.orch.log(f"WARNING: sid {sid} not in {SESSION_MAP} — "
@@ -2035,16 +2094,7 @@ class CliBackend:
                           "was created manually in another tool, resume may "
                           "fail; unblock manually in that tool instead.")
         elif tool != self._agent(role):
-            model, effort = info.get("model"), info.get("effort")
-            if not (isinstance(model, str) and model.strip()
-                    and isinstance(effort, str) and effort.strip()):
-                raise SessionStartError(
-                    f"sid {sid} was created in {tool}, but this run's {role} "
-                    f"agent is {self._agent(role)} and the record carries no "
-                    f"{tool} model/effort. This run's {role} pair belongs to "
-                    f"{self._agent(role)}'s namespace and {tool} would "
-                    f"reject it — rerun with --{role}-agent {tool}, or "
-                    f"continue that session manually in {tool}.")
+            model, effort = self._recorded_pair(info)
             self.orch.log(f"NOTE: sid {sid} was created in {tool}, not this "
                           f"run's {role} agent {self._agent(role)} — "
                           f"resuming in {tool} with the model/effort it was "
@@ -2869,6 +2919,70 @@ class Orchestrator:
                                 limit_before=task.session_limit),
         ])
 
+    # -- not-dispatchable endings (no session starts) --
+
+    def active_dependencies(self, task: TaskState) -> list[str]:
+        """Task ids in ``blockers`` that are still active task files — the
+        declared dependencies this task waits on (taskfile schema; runbook
+        §2). An archived id is satisfied; close-out reconciliation removes
+        it. An entry naming this task or no task at all fails closed."""
+        active = {p.stem for p in self._active_task_paths()}
+        archived = ({p.stem for p in ARCHIVE_DIR.glob("*.md")}
+                    if ARCHIVE_DIR.exists() else set())
+        waiting = []
+        for item in self._blocker_items(task.blockers):
+            if item.startswith("external:"):
+                continue
+            if item == task.path.stem:
+                sys.exit(f"cannot dispatch {task.path.name}: blockers entry "
+                         f"{item!r} names the task itself — correct the "
+                         "task file")
+            if item in active:
+                waiting.append(item)
+            elif item not in archived:
+                sys.exit(f"cannot dispatch {task.path.name}: blockers entry "
+                         f"{item!r} names no active or archived task — "
+                         "correct the task file (a task id, or "
+                         "`external:<text>`)")
+        return waiting
+
+    def end_dependency_wait(self, waiting: list[str]) -> None:
+        self.log(f"dependency wait: waiting on {', '.join(waiting)} — "
+                 "blockers name active task(s); no session started, nothing "
+                 "asked; rerun once they are archived "
+                 f"(exit {EXIT_DEPENDENCY_WAIT})")
+        sys.exit(EXIT_DEPENDENCY_WAIT)
+
+    def resume_refusal(self, sid: str, role: str) -> str | None:
+        """Why the blocked conversation named by ``claimed-by`` cannot be
+        reopened by this run, decided before asking the human anything."""
+        if not sid:
+            return "claimed-by names no session"
+        return self.backend.resume_problem(sid, role)
+
+    @staticmethod
+    def _open_context(task: TaskState) -> str:
+        latest = task.entries[-1] if task.entries else None
+        if not latest:
+            return ""
+        m = re.search(r"- Open:(.*)", latest.body, re.DOTALL)
+        return (m.group(1).strip() if m else latest.body.strip())[:2000]
+
+    def end_manual_unblock(self, task: TaskState, role: str, sid: str,
+                           reason: str) -> None:
+        """A question nobody can carry back is not asked: show the blocker,
+        say how to unblock by hand, and end without starting a session."""
+        self.log(render_prompt("midflight/banner-blocked", role=role,
+                               sid=sid or "(none)", blockers=task.blockers,
+                               open_context=self._open_context(task)))
+        self.log("unblock manually: answer the blocker in the conversation "
+                 "that blocked, or edit the task file (restore the "
+                 "pre-blocked status — the left side of `→ blocked` in its "
+                 "entry heading — and clear `blockers`), then rerun")
+        self.log(f"manual unblock needed: {reason} — no question asked, no "
+                 f"session started (exit {EXIT_MANUAL_UNBLOCK})")
+        sys.exit(EXIT_MANUAL_UNBLOCK)
+
     # -- escalation paths --
 
     def handle_blocked(self) -> None:
@@ -2881,17 +2995,16 @@ class Orchestrator:
         # heading — the same value the resume prompt tells it to restore.
         own = [e for e in task.entries if e.session_id == blocked_sid]
         role = "review" if any(e.is_review for e in own) else "dev"
+        refusal = self.resume_refusal(blocked_sid, role)
+        if refusal:
+            self.end_manual_unblock(task, role, blocked_sid, refusal)
         status_before = "blocked"
         if own:
             m = re.search(r"\(\s*(\w+)\s*(?:→|->)\s*blocked\s*\)",
                           own[-1].heading)
             if m:
                 status_before = m.group(1)
-        latest = task.entries[-1] if task.entries else None
-        open_ctx = ""
-        if latest:
-            m = re.search(r"- Open:(.*)", latest.body, re.DOTALL)
-            open_ctx = (m.group(1).strip() if m else latest.body.strip())[:2000]
+        open_ctx = self._open_context(task)
         session: BackendSession | None = None
 
         def discuss_turn(prompt: str) -> TurnResult:
@@ -3091,8 +3204,9 @@ class Orchestrator:
         try:
             if before.status == "blocked":
                 sid = before.claimed_by.split("@")[0].strip()
-                if not sid:
-                    sys.exit("blocked split has no claimed session; unblock manually")
+                refusal = self.resume_refusal(sid, "dev")
+                if refusal:
+                    self.end_manual_unblock(before, "split", sid, refusal)
                 session = self.backend.resume_session(sid, "dev")
             else:
                 session = self.backend.new_session("dev")
@@ -3318,6 +3432,13 @@ class Orchestrator:
             task = self.ensure_session_limit(task)
             self.log(f"state: status={task.status} "
                      f"pending-review={task.unreviewed_dev_sids()}")
+            if task.status != "completed":
+                # Runbook §2: a declared dependency on an active task means
+                # no session of any kind — dev, review, split, or a blocked
+                # resume. Completion already happened, so close-out is exempt.
+                waiting = self.active_dependencies(task)
+                if waiting:
+                    self.end_dependency_wait(waiting)
             if task.split_phase:
                 # A partial transfer (including interrupted closeout) owns
                 # routing until verified. Never reinterpret its log as DEV.

@@ -173,6 +173,24 @@ session) and `GROUP_BUDGET = 2` (changes-requested re-reviews per convergence
 group). Configurable launch defaults are in `orchestrator.toml`, not duplicated
 as source literals.
 
+### Exit codes
+
+A wrapper (orch-hub, a shell loop) can tell how a run ended from the exit code
+alone; the matching log line is the human-readable record.
+
+| Exit | Meaning | Log line |
+|---|---|---|
+| 0 | finished: close-out or split done, `--once` session done, or `stop.flag` honored at a session boundary | `orchestrator done` (after `control-dir stop request …` for `stop.flag`) |
+| 1 | error: startup/session failure, malformed task state, exhausted `--max-sessions`, `stop` answered, a resume that failed after the answer | message on stderr; `ERROR: …` where a session failed to start |
+| 2 | usage error (argparse) | usage text on stderr |
+| 3 | **dependency wait** — `blockers` names an active task; no session started, nothing asked (§3) | `dependency wait: waiting on <ids> — … (exit 3)` |
+| 4 | **manual unblock needed** — blocked, and this run cannot reopen the `claimed-by` conversation; nothing asked (§5.4) | `manual unblock needed: <reason> — … (exit 4)` |
+
+Codes 3 and 4 are clean, not-dispatchable endings: the task file is
+unchanged (bar a legacy `session-limit` freeze) and a rerun re-derives the
+turn. Neither is finished work: 3 clears once the dependency is archived (its
+close-out reconciliation removes the id), 4 after a manual unblock.
+
 Note on cc-codex permissions: `claude -p` runs with
 `--dangerously-skip-permissions` and codex with `danger-full-access` (both
 overridable) — the safety gates are the protocol layer (conduct-annex
@@ -190,10 +208,14 @@ Cursor sessions: it re-derives the turn from the file. Implementation view:
 
 ```mermaid
 flowchart TD
-    P[parse task file] --> C{status?}
+    P[parse task file] --> D{not completed and\nblockers name an\nactive task?}
+    D -- yes --> W[dependency wait\nno session, exit 3]
+    D -- no --> C{status?}
     C -- recorded Split --> S[resume split transfer\ndev agent, no role contract] --> X
     C -- completed --> CO[close-out: ai-sync-v2\nverify archive] --> X[exit]
-    C -- blocked --> H[HUMAN: answer blocker] --> R1[resume blocked\nconversation] --> P
+    C -- blocked --> RB{claimed-by\nreopenable here?}
+    RB -- no --> MU[guidance only\nno question, exit 4]
+    RB -- yes --> H[HUMAN: answer blocker] --> R1[resume blocked\nconversation] --> P
     C -- else --> O{open remediation\nfix set?}
     O -- yes --> DEV
     O -- no --> U{unreviewed\ndev entries?}
@@ -210,6 +232,16 @@ flowchart TD
     V -- no --> H3[HUMAN: ruling for\nfresh review] --> REV
     F -- no --> DEV[dev session\ndev agent+model] --> P
 ```
+
+A task-id entry in `blockers` is a declared dependency, on a `pending` task as
+much as a `blocked` one. While any names a task file still in `.ai-tasks/`,
+the loop starts no session of any kind for the task and asks nothing: it logs
+the ids and exits 3 (§2, Exit codes). The loop never edits `blockers`; the
+wait ends once the named task is archived (its close-out reconciliation then
+removes the id) or the id is removed, and the task dispatches normally. An
+entry naming the task itself or no active or archived task refuses with
+exit 1. `external:` entries never cause a wait. A `completed` task still
+closes out.
 
 `session-limit` is a task-level **review-boundary** safeguard, distinct from
 the run-local `--max-sessions` budget. Intake freezes it at the initial
@@ -464,10 +496,20 @@ plain-answer common path, the session is still resumed only after the answer,
 as before.
 
 **Caveat**: this works when the configured backend can resume the id in
-`claimed-by` (including cc-codex sessions recorded in `sessions.json`). If a
-*manual Claude Code / Codex* session left a foreign id, resume may fail; the
-orchestrator exits with guidance. Unblock manually first (answer the blocker
-in that tool, or edit the task file), then restart the orchestrator.
+`claimed-by` (including cc-codex sessions recorded in `sessions.json`). What
+is known before asking is checked before asking: an empty `claimed-by` (every
+backend), or a `sessions.json` record this run cannot honor (unknown tool, or a
+cross-agent record without its launch pair). Then nothing is asked: the
+banner context, `blockers:`, and the manual-unblock guidance are logged and
+the run exits 4 (§2, Exit codes). The same holds for a blocked split. No
+backend resumes an empty id: each raises instead of opening a new
+conversation that would hold only your answer (Codex previously did exactly
+that), and a Codex continuation whose thread id was never captured raises
+too. What is only known by trying still fails after the answer: a foreign id
+the Cursor SDK rejects exits 1 with the same guidance, while an unrecorded id
+the role's CLI cannot reopen comes back as a failed run and the blocked
+question is asked again (answer `stop`). Unblock manually first (answer the
+blocker in that tool, or edit the task file), then restart the orchestrator.
 
 On `cc-codex` the record also decides the resume model/effort whenever the
 run now selects the *other* agent for that role: the recorded CLI is the only
@@ -604,10 +646,12 @@ Fully supported — turn detection is stateless (§3). The attach table
 (task state → first action) and the session-mode taxonomy live in
 `.ai-protocol/workflow/rolemapping.md`. Machine-side specifics: a task left
 `blocked` by a manual session whose id the configured backend cannot resume
-exits with guidance instead of resuming (§5.4 caveat); `completed` attaches
-straight to close-out with a fresh review-model session; group budgets are
-continuous across attach (counting re-scans ALL review entries in the file,
-including pre-orchestrator ones).
+exits with guidance instead of resuming — before any question when that is
+known up front (exit 4), after the answer otherwise (§5.4 caveat); a task
+whose `blockers` name an active task exits 3 without a session (§3);
+`completed` attaches straight to close-out with a fresh review-model session;
+group budgets are continuous across attach (counting re-scans ALL review
+entries in the file, including pre-orchestrator ones).
 
 ## 7. Logs and monitoring
 
@@ -640,8 +684,10 @@ including pre-orchestrator ones).
 ## 8. Testing / maintenance
 
 - `test_loop_mock.py` — offline mock-loop tests (no network, temp repo),
-  31 scenarios: loop mechanics (review dispatch, followups, budgets,
+  56 scenarios: loop mechanics (review dispatch, followups, budgets,
   blocked resume — dev and review roles, foreign-sid guidance exit,
+  unreopenable claims ending with exit 4 on every backend, dependency wait
+  ending with exit 3 and dispatching once the blocker is removed,
   close-out plain / native / native-incomplete / native-on-blocked-resume,
   final_review stall), prompt instantiation, context-budget wrap-ups (both
   session kinds), event-stream logging, CLI argv shapes + sessions.json
@@ -666,7 +712,8 @@ including pre-orchestrator ones).
   the first prompt (`--control-dir` IS the file-based answer drop, §5).
 - Pending ruling not persisted across restarts (§5.5 caveat).
 - Blocked-by-foreign-session exits with guidance instead of resuming
-  (§5.4 caveat); on `cc-codex`, resume routing relies on
+  (§5.4 caveat; only empty and unhonorable recorded claims are refused
+  before the question); on `cc-codex`, resume routing relies on
   `logs/sessions.json` — a sid missing there falls back to
   role→configured-tool guessing with a logged warning, and a sid recorded
   under the agent this run did NOT select for that role resumes on its own
