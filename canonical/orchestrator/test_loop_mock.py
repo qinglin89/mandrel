@@ -3484,6 +3484,139 @@ def scenario_56_blocked_resumable_cli_claim(repo: Path) -> None:
           "ask-then-resume): PASS")
 
 
+# The question a quantx-lane2 dev session blocked on: one double-quoted
+# `external:` entry whose text holds commas, colons, parentheses, semicolons
+# (and here a `#`). The comma-splitting reader turned it into five entries,
+# four of them "task ids", and the run exited 1 instead of asking.
+QUOTED_QUESTION = (
+    "external:Q1 may an existing run later move into another group, and may "
+    "an instance be linked later? Options: (a) neither, every link fixed at "
+    "creation, earlier work organized by new runs (recommended); (b) both, "
+    "see issue #12")
+OTHER_ID = "2026-02-03-archived-task"
+
+
+def scenario_57_blockers_entry_syntax(repo: Path) -> None:
+    """A blocked question is one `blockers` entry whatever it holds. The run
+    that blocked goes on to ask it (no exit 1); quoted and unquoted entries
+    mix with task ids; an empty list is empty; an entry naming the task
+    itself or no task still fails closed."""
+    # 1. The incident, end to end: a dev session blocks with the quoted
+    #    question; the same run then asks it and resumes that session.
+    p = write_task(repo, WAITER_ID, status="in_progress")
+
+    def dev_blocks(agent: FakeAgent, prompt: str) -> None:
+        bump_est(p, agent)
+        t = o.re.sub(r"^status:.*$", "status: blocked", p.read_text(),
+                     flags=o.re.MULTILINE)
+        t = o.re.sub(r"^blockers:.*$",
+                     lambda _m: f'blockers: ["{QUOTED_QUESTION}"]', t,
+                     flags=o.re.MULTILINE)
+        p.write_text(t + (f"\n### 2026-02-03 / {agent.agent_id} / "
+                          "(in_progress → blocked)\n- Done: grouping model "
+                          "drafted\n- Next: apply the ruling\n"
+                          "- Open: Q1, see blockers\n"))
+
+    asked: list[str] = []
+
+    def ask(banner: str, kind: str = "") -> str:
+        assert kind == "blocked", kind
+        asked.append(banner)
+        return "(a) neither"
+
+    blocked_sid: list[str] = []
+
+    def resumed(agent: FakeAgent, prompt: str) -> None:
+        blocked_sid.append(agent.agent_id)
+        assert "(a) neither" in prompt, prompt[:400]
+        t = o.re.sub(r"^status:.*$", "status: in_progress", p.read_text(),
+                     flags=o.re.MULTILINE)
+        p.write_text(o.re.sub(r"^blockers:.*$", "blockers: []", t,
+                              flags=o.re.MULTILINE))
+
+    def review(agent: FakeAgent, prompt: str) -> None:
+        sid = o.parse_task(p).entries[-1].session_id
+        t = o.re.sub(r"^claimed-by:.*$",
+                     f"claimed-by: {agent.agent_id}@2026-02-03T00:00:00Z",
+                     p.read_text(), count=1, flags=o.re.MULTILINE)
+        p.write_text(t + (f"\n### 2026-02-03 / {agent.agent_id} / review of "
+                          f"{sid} / (in_progress → in_progress)\n"
+                          f"- Verdict: pass\n- Group: {sid}\n"
+                          "- Findings: none\n"))
+
+    FakeAgent.script = [dev_blocks, resumed, review]
+    orch = o.Orchestrator(WAITER_ID, "mock-dev-model", "mock-review-model",
+                          api_key=None, once=True, max_sessions=10)
+    orch.log_file = Path(tempfile.mkstemp(suffix=".log")[1])
+    orch.ask_human = ask
+    orch.loop()  # dev blocks, --once ends the first pass
+    task = o.parse_task(p)
+    assert task.status == "blocked", task.status
+    assert orch._blocker_items(task.blockers) == [QUOTED_QUESTION], \
+        orch._blocker_items(task.blockers)
+    orch.loop()  # the next pass must ask, not exit 1
+    assert not FakeAgent.script, f"unconsumed: {FakeAgent.script}"
+    assert len(asked) == 1 and QUOTED_QUESTION in asked[0], asked
+    assert blocked_sid and blocked_sid[0] == task.claimed_by.split("@")[0], \
+        "the answer must reach the conversation that blocked"
+    log = orch.log_file.read_text()
+    assert "names no active or archived task" not in log, log
+    assert o.parse_task(p).status == "in_progress"
+
+    # 2. Entries as parse_task reads them, through the same reader every
+    #    caller uses (dependency wait, close-out audit, split check).
+    archive = repo / ".ai-tasks" / "archive"
+    archive.mkdir(exist_ok=True)
+    write_task(repo, DEP_ID)
+    (archive / f"{OTHER_ID}.md").write_text(f"---\nid: {OTHER_ID}\n---\n")
+    cases = {
+        # quoted (all three marks) and unquoted, mixed with task ids
+        (f"[{DEP_ID}, \"external:a, b\", 'external:c: d; e', "
+         f"`external:f #1, (g)`, external:h, i j (k); l, {OTHER_ID}]  # note"):
+            [DEP_ID, "external:a, b", "external:c: d; e", "external:f #1, (g)",
+             "external:h, i j (k); l", OTHER_ID],
+        # the schema's unquoted style parses as it always did
+        "[external:awaiting API spec]": ["external:awaiting API spec"],
+        f"[{DEP_ID}, external:which API version?]":
+            [DEP_ID, "external:which API version?"],
+        "[external:mandrel a, external:mandrel b]":
+            ["external:mandrel a", "external:mandrel b"],
+        f'["{DEP_ID}", `{OTHER_ID}`]': [DEP_ID, OTHER_ID],
+        "T02, T03": ["T02", "T03"],
+        # a quote mark inside the text that is not followed by a comma
+        '["external:the "fast" path, or the safe one?"]':
+            ['external:the "fast" path, or the safe one?'],
+        # empty
+        "[]": [], "[ ]": [], "": [], "[]   # [] = none": [],
+    }
+    orch = task_orch(WAITER_ID)
+    for value, expected in cases.items():
+        q = write_task(repo, WAITER_ID, status="blocked", blockers=value)
+        task = o.parse_task(q)
+        got = orch._blocker_items(task.blockers)
+        assert got == expected, (value, got)
+        assert "#" not in task.blockers.rsplit("]", 1)[-1], task.blockers
+    q = write_task(repo, WAITER_ID, status="blocked",
+                   blockers=next(iter(cases)))
+    assert orch.active_dependencies(o.parse_task(q)) == [DEP_ID]
+    q = write_task(repo, WAITER_ID, blockers=f'["{QUOTED_QUESTION}"]')
+    assert orch.active_dependencies(o.parse_task(q)) == []
+
+    # 3. Fail closed, as before: an entry naming the task itself or no task.
+    #    A single word after an unquoted external text is read as a task id.
+    for value, needle in (
+            (f'["{QUOTED_QUESTION}", {WAITER_ID}]', "names the task itself"),
+            ('["external:x, y", 2026-02-01-no-such-task]',
+             "'2026-02-01-no-such-task' names no active or archived task"),
+            ("[external:options A, B]", "'B' names no active or archived")):
+        write_task(repo, WAITER_ID, blockers=value)
+        code = loop_exit_code(task_orch(WAITER_ID))
+        assert isinstance(code, str) and needle in code, (value, code)
+    assert "quoted when the text holds a comma" in code, code
+    print("scenario 57 (blockers entry syntax: a quoted question with commas "
+          "is asked, never exit 1; fail-closed entries kept): PASS")
+
+
 @contextlib.contextmanager
 def isolated_mock_repo():
     repo = make_repo()
@@ -3578,6 +3711,8 @@ def main() -> None:
         scenario_55_blocked_unresumable_claim(repo)
     with isolated_mock_repo() as repo:
         scenario_56_blocked_resumable_cli_claim(repo)
+    with isolated_mock_repo() as repo:
+        scenario_57_blockers_entry_syntax(repo)
     print("\nALL MOCK-LOOP SCENARIOS PASSED")
 
 

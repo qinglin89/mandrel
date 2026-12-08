@@ -17,7 +17,10 @@ dispute — do NOT ask and do NOT guess. Instead, block and end:
 2. Make the working tree clean (`git status --porcelain` empty): commit
    completed work, remove scratch files.
 3. In the task file, set `status: blocked` and
-   `blockers: [external:<the question, one line, self-contained>]`.
+   `blockers: ["external:<the question, one line, self-contained>"]`.
+   Keep the quotes: inside them the question may hold commas, colons, `#`
+   and parentheses and still stays one entry. If the question contains a
+   double quote, wrap it in backticks instead.
    The question text must be answerable by a human who has NOT read this
    conversation: name the file/decision, the options you see, and your
    recommendation if you have one.

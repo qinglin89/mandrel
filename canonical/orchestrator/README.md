@@ -240,8 +240,12 @@ the ids and exits 3 (§2, Exit codes). The loop never edits `blockers`; the
 wait ends once the named task is archived (its close-out reconciliation then
 removes the id) or the id is removed, and the task dispatches normally. An
 entry naming the task itself or no active or archived task refuses with
-exit 1. `external:` entries never cause a wait. A `completed` task still
-closes out.
+exit 1. `external:` entries never cause a wait. Entries are read per the
+taskfile schema's entry syntax: a quoted entry is one entry whatever it
+holds, and an unquoted `external:` text runs on across commas until a
+quoted entry, another `external:` entry, or a bare task id — so a blocked
+question with commas is never mistaken for task ids. A `completed` task
+still closes out.
 
 `session-limit` is a task-level **review-boundary** safeguard, distinct from
 the run-local `--max-sessions` budget. Intake freezes it at the initial

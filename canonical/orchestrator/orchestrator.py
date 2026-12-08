@@ -1108,6 +1108,111 @@ CLEAN_HOWTO = _read_template(_template_path("midflight/clean-howto"))
 
 # --- task file parsing -----------------------------------------------------
 
+# `blockers` entry syntax (taskfile schema §2). One reader serves every
+# caller: the dependency wait, the close-out audit, and the split successor
+# check. A blocked session writes its question as one `external:` entry, so
+# commas, colons, `#` and parentheses inside that text must never turn into
+# entries of their own (a quantx-lane2 run once exited 1 on exactly that).
+BLOCKER_QUOTES = "\"'`"
+# A bare task id: one word, as task-file stems are spelled across managed
+# repos (date-prefixed slugs, `T02`, camelCase fragments).
+BLOCKER_TASK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+_BLOCKERS_LIST_END = re.compile(r"\][ \t]*(?:#.*)?$")
+
+
+def read_blockers(raw: str) -> tuple[str, list[str]]:
+    """Read a frontmatter `blockers` value (everything after `blockers:`).
+
+    Returns the value without a trailing comment, and its entries:
+    - Entries are separated by commas, inside optional `[...]`.
+    - An entry wrapped in double quotes, single quotes or backticks is one
+      entry whatever it contains; the quotes are removed. It ends at its
+      quote mark when that mark is followed by a comma, the closing `]`, or
+      the end of the value.
+    - An unquoted entry ends at the next comma, except that an unquoted
+      `external:` text runs on across commas until an entry that is quoted,
+      starts with `external:`, or is a bare task id. Text that would fail as
+      a task id anyway (it holds a space or punctuation) therefore stays
+      with the question it belongs to; every value that parsed before
+      parses the same.
+    - Inside the brackets everything is content; a `# comment` may follow
+      the closing `]`. Without brackets, ` #` starts a comment.
+    """
+    text = (raw or "").strip()
+    bracketed = text.startswith("[")
+    n = len(text)
+
+    def list_end(i: int) -> bool:
+        return bracketed and _BLOCKERS_LIST_END.match(text, i) is not None
+
+    def comment(i: int) -> bool:
+        return (not bracketed and text[i] == "#"
+                and (i == 0 or text[i - 1] in " \t"))
+
+    def boundary(i: int) -> bool:  # what may follow a closing quote mark
+        while i < n and text[i] in " \t":
+            i += 1
+        return i >= n or text[i] == "," or list_end(i) or comment(i)
+
+    pieces: list[tuple[str, bool]] = []  # (text, quoted)
+    pos, end = (1 if bracketed else 0), n
+    while pos < n:
+        lead = pos  # an unquoted piece keeps its spacing for a glued text
+        while pos < n and text[pos] in " \t":
+            pos += 1
+        if pos >= n:
+            break
+        if list_end(pos):
+            end = pos + 1
+            break
+        if comment(pos):
+            end = pos
+            break
+        mark = text[pos]
+        if mark in BLOCKER_QUOTES:
+            close = text.find(mark, pos + 1)
+            while close >= 0 and not boundary(close + 1):
+                close = text.find(mark, close + 1)
+            if close >= 0:
+                pieces.append((text[pos + 1:close].strip(), True))
+                pos = close + 1
+                while pos < n and text[pos] in " \t":
+                    pos += 1
+                if pos < n and text[pos] == ",":
+                    pos += 1
+                continue
+            pos += 1  # unterminated: read on as an unquoted entry
+            lead = pos
+        stop = pos
+        while (stop < n and text[stop] != "," and not list_end(stop)
+               and not comment(stop)):
+            stop += 1
+        pieces.append((text[lead:stop], False))
+        pos = stop + 1 if stop < n and text[stop] == "," else stop
+
+    entries: list[str] = []
+    open_external = False  # the last entry is an unquoted `external:` text
+    for piece, quoted in pieces:
+        word = piece.strip()
+        if not word:
+            continue
+        if quoted:
+            entries.append(word)
+            open_external = False
+            continue
+        if (open_external and not word.startswith("external:")
+                and not BLOCKER_TASK_ID.fullmatch(word)):
+            entries[-1] = f"{entries[-1]},{piece.rstrip()}"
+            continue
+        if word.startswith("external:"):
+            entries.append(word)
+            open_external = True
+        else:  # a task id; stray quote marks never belonged to it
+            entries.append(word.strip(BLOCKER_QUOTES))
+            open_external = False
+    return text[:end].rstrip(), [e for e in entries if e]
+
+
 @dataclasses.dataclass
 class LogEntry:
     heading: str
@@ -1228,7 +1333,13 @@ def parse_task(path: Path) -> TaskState:
         entries.append(LogEntry(
             heading=heading.strip(), session_id=sid,
             is_review=reviewed is not None, reviewed_sid=reviewed, body=body))
-    return TaskState(path=path, status=fm("status"), blockers=fm("blockers"),
+    # `blockers` reads its own comment: `#` inside a quoted question or the
+    # list's brackets is text, not the start of a comment.
+    blockers_m = re.search(r"^blockers:(.*)$",
+                           frontmatter.group(1) if frontmatter else "",
+                           re.MULTILINE)
+    blockers = read_blockers(blockers_m.group(1) if blockers_m else "")[0]
+    return TaskState(path=path, status=fm("status"), blockers=blockers,
                      claimed_by=fm("claimed-by"), est=fm("session-est"),
                      entries=entries, fix_set=fm("fix-set"),
                      session_limit=int(limit_raw) if limit_raw else None,
@@ -2943,7 +3054,8 @@ class Orchestrator:
                 sys.exit(f"cannot dispatch {task.path.name}: blockers entry "
                          f"{item!r} names no active or archived task — "
                          "correct the task file (a task id, or "
-                         "`external:<text>`)")
+                         "`external:<text>`, quoted when the text holds a "
+                         "comma)")
         return waiting
 
     def end_dependency_wait(self, waiting: list[str]) -> None:
@@ -3295,11 +3407,7 @@ class Orchestrator:
 
     @staticmethod
     def _blocker_items(raw: str) -> list[str]:
-        text = (raw or "").strip()
-        if text.startswith("[") and text.endswith("]"):
-            text = text[1:-1]
-        return [item.strip().strip("`'\"") for item in text.split(",")
-                if item.strip()]
+        return read_blockers(raw)[1]
 
     @staticmethod
     def _remaining_task_audit_seen(text: str | None) -> bool:
