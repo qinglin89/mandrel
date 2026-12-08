@@ -6,6 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 ORCHESTRATOR = ROOT / "canonical" / "orchestrator" / "orchestrator.py"
@@ -64,12 +65,12 @@ def test_default_config_is_visible_without_a_task_or_profile() -> None:
     assert config["dev"] == {
         "agent": "claude",
         "model": "claude-opus-5-5",
-        "effort": "xhigh",
+        "effort": "high",
     }
     assert config["review"] == {
         "agent": "codex",
-        "model": "gpt-5.6-sol",
-        "effort": "xhigh",
+        "model": "gpt-6.2-sol",
+        "effort": "high",
     }
     assert config["codex_sandbox"] == "danger-full-access"
     assert config["max_sessions"] == 40
@@ -97,7 +98,7 @@ def test_excellent_profile_uses_claude_cli_full_model_name() -> None:
 
     assert config["backend"] == "cc-codex"
     assert config["dev"]["agent"] == "claude"
-    assert config["dev"]["model"] == "claude-fable-5-1"
+    assert config["dev"]["model"] == "claude-opus-5-5"
 
 
 def test_custom_role_flags_inherit_cc_codex_without_a_backend_flag() -> None:
@@ -123,23 +124,26 @@ def test_custom_role_flags_inherit_cc_codex_without_a_backend_flag() -> None:
     assert config["sources"]["backend"] == "config"
 
 
-def test_named_profiles_resolve_backend_specific_values() -> None:
-    standard = query_config("--profile", "standard", "--backend", "cc-codex")
-    excellent = query_config("--profile", "excellent", "--backend", "cursor")
+@pytest.mark.parametrize("backend", ["cc-codex", "cursor"])
+@pytest.mark.parametrize("profile,effort", [
+    ("default", "high"),
+    ("standard", "xhigh"),
+    ("excellent", "max"),
+])
+def test_profiles_resolve_the_requested_model_and_effort_tiers(
+    backend: str, profile: str, effort: str,
+) -> None:
+    args = ["--backend", backend]
+    if profile != "default":
+        args += ["--profile", profile]
+    config = query_config(*args)
 
-    assert standard["dev"] == {
-        "agent": "claude",
-        "model": "claude-opus-5-5",
-        "effort": "max",
-    }
-    assert standard["review"]["model"] == "gpt-6.1-sol"
-    assert standard["review"]["effort"] == "xhigh"
-    assert standard["sources"]["dev.model"] == "profile:standard"
-
-    assert excellent["dev"]["model"] == "claude-fable-5-1"
-    assert excellent["dev"]["effort"] == "max"
-    assert excellent["review"]["model"] == "gpt-6-astra"
-    assert excellent["review"]["effort"] == "xhigh"
+    assert config["dev"]["model"] == "claude-opus-5-5"
+    assert config["review"]["model"] == "gpt-6.2-sol"
+    assert config["dev"]["effort"] == effort
+    assert config["review"]["effort"] == effort
+    assert config["sources"]["dev.model"] == (
+        "config" if profile == "default" else f"profile:{profile}")
 
 
 def test_resolution_precedence_is_cli_then_profile_then_env_then_config() -> None:
@@ -161,8 +165,8 @@ def test_resolution_precedence_is_cli_then_profile_then_env_then_config() -> Non
     assert inherited["sources"]["review.model"] == "env:ORCH_CODEX_MODEL"
     assert inherited["effective_revision"] != profiled["effective_revision"]
 
-    assert profiled["review"]["model"] == "gpt-6-astra"
-    assert profiled["review"]["effort"] == "xhigh"
+    assert profiled["review"]["model"] == "gpt-6.2-sol"
+    assert profiled["review"]["effort"] == "max"
     assert profiled["sources"]["review.model"] == "profile:excellent"
 
     assert explicit["review"]["model"] == "cli-review"
@@ -184,12 +188,12 @@ def test_role_profiles_can_be_selected_independently() -> None:
     assert config["dev"] == {
         "agent": "claude",
         "model": "claude-opus-5-5",
-        "effort": "max",
+        "effort": "xhigh",
     }
     assert config["review"] == {
         "agent": "codex",
-        "model": "gpt-6-astra",
-        "effort": "xhigh",
+        "model": "gpt-6.2-sol",
+        "effort": "max",
     }
     assert config["sources"]["dev.model"] == "profile:standard"
     assert config["sources"]["review.model"] == "profile:excellent"
@@ -207,7 +211,7 @@ def test_role_profile_overrides_legacy_profile_for_only_that_role() -> None:
         "review": "excellent",
     }
     assert config["dev"]["model"] == "claude-opus-5-5"
-    assert config["review"]["model"] == "gpt-6-astra"
+    assert config["review"]["model"] == "gpt-6.2-sol"
 
 
 def test_role_default_explicitly_clears_legacy_profile() -> None:
@@ -224,7 +228,7 @@ def test_role_default_explicitly_clears_legacy_profile() -> None:
         "dev": "excellent",
         "review": "default",
     }
-    assert config["dev"]["model"] == "claude-fable-5-1"
+    assert config["dev"]["model"] == "claude-opus-5-5"
     assert config["review"]["model"] == "env-review"
     assert config["review"]["effort"] == "high"
     assert config["sources"]["review.model"] == "env:ORCH_CODEX_MODEL"
@@ -238,7 +242,7 @@ def test_explicit_role_flags_override_only_the_selected_role_profile() -> None:
         "--review-effort", "high",
     )
 
-    assert config["dev"]["model"] == "claude-fable-5-1"
+    assert config["dev"]["model"] == "claude-opus-5-5"
     assert config["sources"]["dev.model"] == "profile:excellent"
     assert config["review"]["model"] == "custom-review"
     assert config["review"]["effort"] == "high"
@@ -253,8 +257,8 @@ def test_cc_codex_dev_agent_selects_its_default_namespace() -> None:
 
     assert config["dev"] == {
         "agent": "codex",
-        "model": "gpt-5.6-sol",
-        "effort": "xhigh",
+        "model": "gpt-6.2-sol",
+        "effort": "high",
     }
     assert config["sources"]["dev.agent"] == "cli"
 
@@ -268,7 +272,7 @@ def test_cc_codex_review_agent_selects_its_default_namespace() -> None:
     assert config["review"] == {
         "agent": "claude",
         "model": "claude-opus-5-5",
-        "effort": "xhigh",
+        "effort": "high",
     }
     assert config["sources"]["review.agent"] == "cli"
     assert config["dev"]["agent"] == "claude"
@@ -317,19 +321,18 @@ def test_review_model_and_effort_follow_the_selected_review_agent() -> None:
 
 
 def test_review_effort_is_validated_on_the_selected_agents_axis() -> None:
-    # `max` is legal on the claude effort axis and illegal on the reasoning
-    # axis; `minimal` is the mirror case.
-    assert query_config(
-        "--review-agent", "claude",
-        "--review-effort", "max",
-    )["review"]["effort"] == "max"
+    for agent in ("claude", "codex"):
+        assert query_config(
+            "--review-agent", agent,
+            "--review-effort", "max",
+        )["review"]["effort"] == "max"
     assert query_config(
         "--review-agent", "codex",
         "--review-effort", "minimal",
     )["review"]["effort"] == "minimal"
 
     on_reasoning = refuse_config("--review-agent", "codex",
-                                 "--review-effort", "max")
+                                 "--review-effort", "ultra")
     on_effort = refuse_config("--review-agent", "claude",
                               "--review-effort", "minimal")
 
@@ -455,7 +458,7 @@ def test_cc_codex_catalog_efforts_follow_the_agents_own_axis() -> None:
         assert claude["efforts"] == ["low", "medium", "high", "xhigh", "max"]
         assert codex["effort_axis"] == "reasoning"
         assert codex["efforts"] == [
-            "none", "minimal", "low", "medium", "high", "xhigh",
+            "none", "minimal", "low", "medium", "high", "xhigh", "max",
         ]
         # The agent fixes the axis, so every catalogued model repeats it —
         # including the model a caller has not selected yet.
@@ -476,7 +479,7 @@ def test_cursor_catalog_states_the_axis_per_model_family() -> None:
     assert by_id["claude-opus-5"]["effort_axis"] == "effort"
     assert by_id["claude-opus-5"]["efforts"][-1] == "max"
     assert by_id["gpt-5.5"]["effort_axis"] == "reasoning"
-    assert "max" not in by_id["gpt-5.5"]["efforts"]
+    assert by_id["gpt-6.2-sol"]["efforts"][-1] == "max"
 
 
 def test_every_published_cc_codex_effort_is_accepted_by_its_role_flag() -> None:

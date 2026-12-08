@@ -94,12 +94,12 @@ The additive `profiles` object is authoritative:
   "dev": {
     "agent": "claude",
     "model": "claude-opus-5-5",
-    "effort": "max"
+    "effort": "xhigh"
   },
   "review": {
     "agent": "codex",
-    "model": "gpt-6-astra",
-    "effort": "xhigh"
+    "model": "gpt-6.2-sol",
+    "effort": "max"
   },
   "sources": {
     "dev.agent": "profile:standard",
@@ -134,7 +134,7 @@ does not have to be re-fetched when a selector changes (the resolved
     "codex_sandbox": ["danger-full-access", "read-only", "workspace-write"],
     "efforts": {
       "effort": ["low", "medium", "high", "xhigh", "max"],
-      "reasoning": ["none", "minimal", "low", "medium", "high", "xhigh"]
+      "reasoning": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
     },
     "effort_aliases": {"effort": {}, "reasoning": {"extra-high": "xhigh"}},
     "agents": {

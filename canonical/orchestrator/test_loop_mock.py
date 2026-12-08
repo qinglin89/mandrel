@@ -855,8 +855,9 @@ def scenario_8_cursor_effort_selection(repo: Path) -> None:
     assert o.effort_error("reasoning", "minimal") is None
     err = o.effort_error("effort", "hgih")
     assert err and "invalid effort 'hgih'" in err and "low" in err, err
-    assert o.effort_error("reasoning", "max"), \
-        "max is claude-axis-only and must be refused on the gpt/codex axis"
+    assert o.effort_error("reasoning", "max") is None
+    assert o.effort_error("reasoning", "ultra"), \
+        "unconfigured reasoning tiers must still be refused"
     assert o.effort_error("effort", "extra-high"), \
         "extra-high is a gpt/codex spelling, not a claude effort"
     print("scenario 8 (effort aliases + startup allowlist): PASS")
@@ -1619,11 +1620,11 @@ def scenario_20_cli_argv_and_resume_routing(repo: Path) -> None:
         f"has to reuse: {record}"
 
     # -- codex argv: fresh exec vs `exec resume <sid> <prompt>`
-    xs = o.CodexSession(orch, "gpt-5.5", "xhigh")
+    xs = o.CodexSession(orch, "gpt-6.2-sol", "max")
     argv = xs._argv("REVIEW THE DIFF")
     assert argv[:3] == ["codex", "exec", "--json"], argv
-    assert argv[argv.index("-m") + 1] == "gpt-5.5", argv
-    assert "model_reasoning_effort=xhigh" in argv, argv
+    assert argv[argv.index("-m") + 1] == "gpt-6.2-sol", argv
+    assert "model_reasoning_effort=max" in argv, argv
     assert argv[argv.index("-s") + 1] == o.CODEX_SANDBOX, argv
     assert "--skip-git-repo-check" in argv, argv
     assert argv[-1] == "REVIEW THE DIFF", argv
@@ -1633,7 +1634,7 @@ def scenario_20_cli_argv_and_resume_routing(repo: Path) -> None:
     assert argv[:5] == ["codex", "exec", "resume", "codex-777",
                         "CONTINUE THE REVIEW"], argv
     assert "--json" in argv and "--skip-git-repo-check" in argv, argv
-    assert "model_reasoning_effort=xhigh" in argv, argv
+    assert "model_reasoning_effort=max" in argv, argv
     assert "-s" not in argv, \
         "codex 0.142.5 REJECTS -s on `exec resume` (unexpected argument, " \
         "probed live 2026-07-04) — sandbox must ride the -c override"
@@ -2496,7 +2497,7 @@ def scenario_31_option_catalog(repo: Path) -> None:
                     '"claude-opus-5-5", "claude-fable-5-1"]')
     codex_entry = ('[catalog."cc-codex".codex]\n'
                    'models = ["gpt-5.5", "gpt-5.6-sol", "gpt-6.1-sol", '
-                   '"gpt-6-astra"]')
+                   '"gpt-6-astra", "gpt-6.2-sol"]')
     catalog_start = source.index("[catalog.")
     assert claude_entry in source and codex_entry in source
     try:
@@ -2516,7 +2517,7 @@ def scenario_31_option_catalog(repo: Path) -> None:
         refuses(source.replace(codex_entry, ""),
                 "catalog.cc-codex.codex must be a table")
         refuses(source.replace(codex_entry, codex_entry.replace(
-            '["gpt-5.5", "gpt-5.6-sol", "gpt-6.1-sol", "gpt-6-astra"]', "[]")),
+            '["gpt-5.5", "gpt-5.6-sol", "gpt-6.1-sol", "gpt-6-astra", "gpt-6.2-sol"]', "[]")),
             "catalog.cc-codex.codex.models must be a non-empty array")
         refuses(source.replace(codex_entry, codex_entry.replace(
             '"gpt-5.6-sol"', '"gpt-5.5"')),

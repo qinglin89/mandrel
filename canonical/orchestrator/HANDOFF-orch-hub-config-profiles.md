@@ -82,12 +82,12 @@ Representative response:
   "dev": {
     "agent": "claude",
     "model": "claude-opus-5-5",
-    "effort": "xhigh"
+    "effort": "high"
   },
   "review": {
     "agent": "codex",
-    "model": "gpt-5.6-sol",
-    "effort": "xhigh"
+    "model": "gpt-6.2-sol",
+    "effort": "high"
   },
   "max_sessions": 40,
   "context_budget": 200000,
@@ -120,10 +120,12 @@ them.
 
 | Profile/backend | Dev | Review |
 |---|---|---|
-| Standard / Cursor | `claude-opus-5-5 @ max` | `gpt-6.1-sol @ xhigh` |
-| Standard / cc-codex | `claude:claude-opus-5-5 @ max` | `codex:gpt-6.1-sol @ xhigh` |
-| Excellent / Cursor | `claude-fable-5-1 @ max` | `gpt-6-astra @ xhigh` |
-| Excellent / cc-codex | `claude:claude-fable-5-1 @ max` | `codex:gpt-6-astra @ xhigh` |
+| Default / Cursor | `claude-opus-5-5 @ high` | `gpt-6.2-sol @ high` |
+| Default / cc-codex | `claude:claude-opus-5-5 @ high` | `codex:gpt-6.2-sol @ high` |
+| Standard / Cursor | `claude-opus-5-5 @ xhigh` | `gpt-6.2-sol @ xhigh` |
+| Standard / cc-codex | `claude:claude-opus-5-5 @ xhigh` | `codex:gpt-6.2-sol @ xhigh` |
+| Excellent / Cursor | `claude-opus-5-5 @ max` | `gpt-6.2-sol @ max` |
+| Excellent / cc-codex | `claude:claude-opus-5-5 @ max` | `codex:gpt-6.2-sol @ max` |
 
 Model namespaces differ by backend; this is why profiles are resolved in the
 orchestrator.

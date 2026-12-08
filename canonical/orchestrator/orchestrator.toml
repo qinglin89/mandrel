@@ -7,10 +7,10 @@ context_budget = 200000
 codex_sandbox = "danger-full-access"
 
 [defaults.cursor]
-dev_model = "claude-opus-4-8"
+dev_model = "claude-opus-5-5"
 dev_effort = "high"
-review_model = "gpt-5.5"
-review_effort = "medium"
+review_model = "gpt-6.2-sol"
+review_effort = "high"
 
 # Both cc-codex roles pick a CLI agent, and each agent carries its own
 # model/effort defaults in its own namespace.
@@ -20,50 +20,50 @@ review_agent = "codex"
 
 [defaults."cc-codex".dev.claude]
 model = "claude-opus-5-5"
-effort = "xhigh"
+effort = "high"
 
 [defaults."cc-codex".dev.codex]
-model = "gpt-5.6-sol"
-effort = "xhigh"
+model = "gpt-6.2-sol"
+effort = "high"
 
 [defaults."cc-codex".review.claude]
 model = "claude-opus-5-5"
-effort = "xhigh"
+effort = "high"
 
 [defaults."cc-codex".review.codex]
-model = "gpt-5.6-sol"
-effort = "xhigh"
+model = "gpt-6.2-sol"
+effort = "high"
 
 # Named profiles are complete role selections for each backend. A profile's
 # cc-codex dev_agent and review_agent are part of the profile; explicit CLI
 # flags may still override any individual field.
 [profiles.standard.cursor]
 dev_model = "claude-opus-5-5"
-dev_effort = "max"
-review_model = "gpt-6.1-sol"
+dev_effort = "xhigh"
+review_model = "gpt-6.2-sol"
 review_effort = "xhigh"
 
 [profiles.standard."cc-codex"]
 dev_agent = "claude"
 review_agent = "codex"
 dev_model = "claude-opus-5-5"
-dev_effort = "max"
-review_model = "gpt-6.1-sol"
+dev_effort = "xhigh"
+review_model = "gpt-6.2-sol"
 review_effort = "xhigh"
 
 [profiles.excellent.cursor]
-dev_model = "claude-fable-5-1"
+dev_model = "claude-opus-5-5"
 dev_effort = "max"
-review_model = "gpt-6-astra"
-review_effort = "xhigh"
+review_model = "gpt-6.2-sol"
+review_effort = "max"
 
 [profiles.excellent."cc-codex"]
 dev_agent = "claude"
 review_agent = "codex"
-dev_model = "claude-fable-5-1"
+dev_model = "claude-opus-5-5"
 dev_effort = "max"
-review_model = "gpt-6-astra"
-review_effort = "xhigh"
+review_model = "gpt-6.2-sol"
+review_effort = "max"
 
 # Model ids this deployment vouches for, per backend and CLI agent. Published
 # through `--print-config` so a caller can offer verified choices instead of
@@ -72,10 +72,10 @@ review_effort = "xhigh"
 # orchestrator derives it from the selected agent (cc-codex) or the model
 # family (cursor SDK).
 [catalog.cursor.cursor]
-models = ["claude-opus-4-8", "claude-opus-5", "claude-opus-5-5", "claude-fable-5-1", "gpt-5.5", "gpt-5.6-sol", "gpt-6.1-sol", "gpt-6-astra"]
+models = ["claude-opus-4-8", "claude-opus-5", "claude-opus-5-5", "claude-fable-5-1", "gpt-5.5", "gpt-5.6-sol", "gpt-6.1-sol", "gpt-6-astra", "gpt-6.2-sol"]
 
 [catalog."cc-codex".claude]
 models = ["claude-opus-4-8", "claude-opus-5", "claude-opus-5-5", "claude-fable-5-1"]
 
 [catalog."cc-codex".codex]
-models = ["gpt-5.5", "gpt-5.6-sol", "gpt-6.1-sol", "gpt-6-astra"]
+models = ["gpt-5.5", "gpt-5.6-sol", "gpt-6.1-sol", "gpt-6-astra", "gpt-6.2-sol"]

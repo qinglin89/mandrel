@@ -11,13 +11,13 @@ finding, over-budget convergence group — pauses the loop and pulls the human
 in on stdin.
 
 Backends (--backend):
-  cursor   fresh Cursor SDK agent per session (dev=Opus-4.8,
-           review=GPT-5.5 by default). Hooks do NOT run under the SDK, so the
-           orchestrator injects protocol context itself and exports AI_ORCH=1
-           to keep the .cursor hooks quiet. Needs CURSOR_API_KEY.
+  cursor   fresh Cursor SDK agent per session (dev=Opus-5.5,
+           review=GPT-6.2-Sol at high effort by default). Hooks do NOT run
+           under the SDK, so the orchestrator injects protocol context itself
+           and exports AI_ORCH=1 to keep the .cursor hooks quiet. Needs CURSOR_API_KEY.
   cc-codex (default) each role picks its own CLI agent: dev defaults to
-           Claude Code headless (`claude -p`, opus-5.5 @ xhigh effort) and
-           review to Codex CLI (`codex exec`, gpt-5.6-sol @ xhigh effort);
+           Claude Code headless (`claude -p`, opus-5.5 @ high effort) and
+           review to Codex CLI (`codex exec`, gpt-6.2-sol @ high effort);
            `--dev-agent` / `--review-agent` swap either one. No Cursor
            dependency; each tool's own hook/import chain loads the protocol
            natively, so the orchestrator does NOT inject it. Post-checks stay
@@ -129,9 +129,9 @@ _load_env_file()
 # --- policy ----------------------------------------------------------------
 
 # The parameter axis differs per model family (and so does the value
-# vocabulary: claude family low..max, gpt none..extra-high).
+# vocabulary: claude family low..max, gpt none..max).
 EFFORT_AXIS = {"claude": "effort", "fable": "effort", "gpt": "reasoning"}
-# Canonical top-tier spelling at the flag level is codex's `xhigh`; Cursor's
+# Canonical spelling for the extra-high tier is codex's `xhigh`; Cursor's
 # gpt `reasoning` axis calls the same tier `extra-high`. Translate per
 # consumer so either spelling works everywhere.
 CURSOR_REASONING_ALIASES = {"xhigh": "extra-high"}
@@ -157,7 +157,7 @@ EFFORT_VALUES = {
     # claude/fable axis (cursor `effort` param, claude CLI --effort)
     "effort": ("low", "medium", "high", "xhigh", "max"),
     # gpt/codex axis (cursor `reasoning` param, codex model_reasoning_effort)
-    "reasoning": ("none", "minimal", "low", "medium", "high", "xhigh"),
+    "reasoning": ("none", "minimal", "low", "medium", "high", "xhigh", "max"),
 }
 # Extra spellings an axis accepts but never offers, alias -> published
 # value: extra-high is cursor's name for codex's xhigh (aliased both ways).
@@ -3629,8 +3629,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--review-effort", default=None,
                     help="review-role effort, validated on the selected "
                          "review agent's axis: codex/cursor-gpt reasoning "
-                         "none/minimal/low/medium/high/xhigh (cursor calls "
-                         "the top tier 'extra-high'; both spellings are "
+                         "none/minimal/low/medium/high/xhigh/max (cursor calls "
+                         "the xhigh tier 'extra-high'; both spellings are "
                          "accepted and translated per backend), claude "
                          f"effort low..max. Default: cursor = "
                          f"{DEFAULT_CURSOR_REVIEW_EFFORT}; cc-codex claude "
