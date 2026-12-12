@@ -734,7 +734,7 @@ entries in the file, including pre-orchestrator ones).
   resume` (blocked final-gate reviewer answered → same thread concludes).
   NOTE: codex 0.142.5 REJECTS `-s` on the `exec resume` subcommand
   ("unexpected argument") — the resume argv carries the sandbox as
-  `-c sandbox_mode=…` instead (and no `-m`: the thread keeps its model).
+  `-c sandbox_mode=…` instead and pins the role model with `-m` on every resume.
   No `request`-event equivalent exists for CLIs (an agent waiting for
   input would look like a hang — watch the heartbeat).
 - codex `--json` emits no reasoning items at any effort (observability gap

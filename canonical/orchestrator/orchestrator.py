@@ -1937,10 +1937,11 @@ class CodexSession(CliSession):
             # resume subcommand: codex exec resume <id> <prompt> [opts].
             # 0.142.5 rejects `-s` here ("unexpected argument") — the
             # sandbox must ride the config override instead (`-c
-            # sandbox_mode=…`, validated against --strict-config). No `-m`
-            # either: the resumed thread keeps its model.
+            # sandbox_mode=…, validated against --strict-config).
+            # Resume can use the CLI default instead of the original model.
+            # Keep the selected role's model on follow-ups and close-out.
             argv = ["codex", "exec", "resume", self.sid, prompt,
-                    "--json", "-c", f"model_reasoning_effort={self.effort}",
+                    "--json", "-m", self.model, "-c", f"model_reasoning_effort={self.effort}",
                     "-c", f"sandbox_mode={CODEX_SANDBOX}",
                     "--skip-git-repo-check"]
             return argv

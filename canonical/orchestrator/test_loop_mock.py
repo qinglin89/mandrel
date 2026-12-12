@@ -1640,9 +1640,10 @@ def scenario_20_cli_argv_and_resume_routing(repo: Path) -> None:
         "probed live 2026-07-04) — sandbox must ride the -c override"
     assert f"sandbox_mode={o.CODEX_SANDBOX}" in argv, \
         "resume must carry the sandbox as a -c config override"
-    assert "-m" not in argv, \
-        "resume inherits the thread's model — argv carries no -m (verify " \
-        "live that the resumed thread keeps gpt-5.5)"
+    assert argv.count("-m") == 1 and argv[argv.index("-m") + 1] == xs.model, argv
+    xs.model = "fixture-other-model"
+    argv = xs._argv("CLOSE OUT")
+    assert argv[argv.index("-m") + 1] == "fixture-other-model", argv
 
     # -- CliBackend session routing (sessions.json is the truth for resume)
     b = o.CliBackend(orch, "claude", "claude-opus-5", "max", "codex",
