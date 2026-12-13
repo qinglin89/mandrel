@@ -1,5 +1,5 @@
 {
-  "canonical_payload_sha256": "1805488a2b1a32f9c07a501d9de4a1cca524a47966d6717c9d72603462de7b3b",
+  "canonical_payload_sha256": "df403f3fa701863ef218cb171b98516170e4d79b5bd6c6872298193d4ce8273d",
   "deployed_files": [
     {
       "canonical_relative_path": "canonical/meta/init.md",
@@ -15,8 +15,8 @@
     },
     {
       "canonical_relative_path": "canonical/meta/taskfile.md",
-      "canonical_sha256": "4be3afdc25918dd25ddda997643ffd5359f5f1c65e0aab5b51943fd7854f83cd",
-      "canonical_size_bytes": 8496,
+      "canonical_sha256": "a86a41ba61716d0b36a56129595a6746ef8e0e4fd2776592aeaa8aaf94011088",
+      "canonical_size_bytes": 13687,
       "target_relative_path": ".ai-protocol/meta/taskfile.md"
     },
     {
@@ -39,8 +39,8 @@
     },
     {
       "canonical_relative_path": "canonical/protocols/intake.md",
-      "canonical_sha256": "252a0fec9da308bfbb3163291fc0903803fc93253e7662689b733d2405786fbe",
-      "canonical_size_bytes": 3175,
+      "canonical_sha256": "d69b4f0bb395fa9d160e3e0f5e93d382f7bc3f0004c5590f45f2ef8f7d424994",
+      "canonical_size_bytes": 3900,
       "target_relative_path": ".ai-protocol/protocols/intake.md"
     },
     {
@@ -51,38 +51,38 @@
     },
     {
       "canonical_relative_path": "canonical/protocols/review.md",
-      "canonical_sha256": "147ddbf43e972498384af012b807e9081d53a58eb8d03bc4eb55ff29122c70d2",
-      "canonical_size_bytes": 6788,
+      "canonical_sha256": "bd3854187ea3f988147e9bb774df132adaa49e65b428ee523e88ae16144a5dc5",
+      "canonical_size_bytes": 7368,
       "target_relative_path": ".ai-protocol/protocols/review.md"
     },
     {
       "canonical_relative_path": "canonical/workflow/rolemapping.md",
-      "canonical_sha256": "aedcaae0a130c47f4842aabced58f7b69668ef27f0c22740607872a57d227479",
-      "canonical_size_bytes": 5190,
+      "canonical_sha256": "664dae788e4376d4f4089d88d8700ed06b146f7c56cbe57f53f5e9d4e852138b",
+      "canonical_size_bytes": 6976,
       "target_relative_path": ".ai-protocol/workflow/rolemapping.md"
     },
     {
       "canonical_relative_path": "canonical/workflow/runbook.md",
-      "canonical_sha256": "cbbbd0ca6085016b945b601dd0753edac59d281a91a57b77ea0e29e2dc6ab0bd",
-      "canonical_size_bytes": 10022,
+      "canonical_sha256": "514bf08ce523a50f164984a56a97c779bc390509b87e28ced9a3a80c5d84f57e",
+      "canonical_size_bytes": 15123,
       "target_relative_path": ".ai-protocol/workflow/runbook.md"
     },
     {
       "canonical_relative_path": "canonical/workflow/skills/closeout.md",
-      "canonical_sha256": "f80cd869f4fc4bfea2935db3a83c93af5334b6098e1a7ba7e6463dc934e8f2ab",
-      "canonical_size_bytes": 2328,
+      "canonical_sha256": "837a6e9ff877112bdf6058efbed4c06bbb9baaf611210de2bc3974b93cc81844",
+      "canonical_size_bytes": 3557,
       "target_relative_path": ".ai-protocol/workflow/skills/closeout.md"
     },
     {
       "canonical_relative_path": "canonical/workflow/skills/session-end.md",
-      "canonical_sha256": "e7a09b82ff815f51e4eac8821aeebf459fd6cfa10c8ff20fb399d9f113a6367b",
-      "canonical_size_bytes": 3540,
+      "canonical_sha256": "78412272db9861578f6f3b6ceea4e66bf5e44a6e76e7837d5f497910298706a4",
+      "canonical_size_bytes": 3713,
       "target_relative_path": ".ai-protocol/workflow/skills/session-end.md"
     },
     {
       "canonical_relative_path": "canonical/claude/hooks/session-start-housekeeping-check.sh",
-      "canonical_sha256": "8931737b9356ea26146d1ce6a5465fc85764b755f3d99a78a3b3dfb6f227c518",
-      "canonical_size_bytes": 6208,
+      "canonical_sha256": "d91f367f35f9857a488d895767231a96b5e19fd61a4958846cca9575d4c54a9a",
+      "canonical_size_bytes": 8607,
       "target_relative_path": ".claude/hooks/session-start-housekeeping-check.sh"
     },
     {
@@ -117,8 +117,8 @@
     },
     {
       "canonical_relative_path": "canonical/claude/skills/ai-sync-v2/SKILL.md",
-      "canonical_sha256": "39c90dfb21493a6d793708a2d904580fceed5a9b6f92cae8602dc738ef583618",
-      "canonical_size_bytes": 6049,
+      "canonical_sha256": "ba57afa0e4087325617e2a2e17c27a1fa9ffd1a64fad5599ff23e3d4cd267f7e",
+      "canonical_size_bytes": 7054,
       "target_relative_path": ".claude/skills/ai-sync-v2/SKILL.md"
     },
     {
@@ -135,8 +135,8 @@
     },
     {
       "canonical_relative_path": "canonical/claude/skills/intake-task/SKILL.md",
-      "canonical_sha256": "f16ea12a658b9524bdba5ffec61dac52c853a05fdcf1fbdfa699e79dbeeb22c9",
-      "canonical_size_bytes": 4521,
+      "canonical_sha256": "d527cc139b5f05221a6be0545c0babe1fa32a3b5efe36208722d5d91e70c2e24",
+      "canonical_size_bytes": 4963,
       "target_relative_path": ".claude/skills/intake-task/SKILL.md"
     },
     {
@@ -146,9 +146,15 @@
       "target_relative_path": ".claude/skills/invoke/SKILL.md"
     },
     {
+      "canonical_relative_path": "canonical/claude/skills/split-task/SKILL.md",
+      "canonical_sha256": "06958f6abe4e81bab603b484dc8e730b16657d1a9118f14453008d1796c0d6fc",
+      "canonical_size_bytes": 9206,
+      "target_relative_path": ".claude/skills/split-task/SKILL.md"
+    },
+    {
       "canonical_relative_path": "canonical/codex/README.md",
-      "canonical_sha256": "a0682723de0c4c063c14134f4d1dc5f1baee1eb95cdb7166e9ab06aa891131ec",
-      "canonical_size_bytes": 5532,
+      "canonical_sha256": "276c8ef7ee09a8b102a4322306a2a4a6a79a867896bf75547f74322392e34a0a",
+      "canonical_size_bytes": 5558,
       "target_relative_path": ".codex/README.md"
     },
     {
@@ -159,8 +165,8 @@
     },
     {
       "canonical_relative_path": "canonical/codex/hooks/session-start.sh",
-      "canonical_sha256": "b72cff88540dfeaa8a465b00f798fbfec1acdae90074710c1768458c6a0cbaad",
-      "canonical_size_bytes": 6662,
+      "canonical_sha256": "885ed25d8522432cd28395ea4c5d6fd7738427d02b3bfb743a669e1d33e1c5ec",
+      "canonical_size_bytes": 8837,
       "target_relative_path": ".codex/hooks/session-start.sh"
     },
     {
@@ -183,8 +189,8 @@
     },
     {
       "canonical_relative_path": "canonical/cursor/hooks/session-start.sh",
-      "canonical_sha256": "ca07c33e6a5d643163150919fefaff89e9e44b954802807d23b55a889b6133b6",
-      "canonical_size_bytes": 5114,
+      "canonical_sha256": "0dbe5b9ebbc93cc45d5af37f25e873de17e1c49db0531d4ce9bbace9c32bbca0",
+      "canonical_size_bytes": 7289,
       "target_relative_path": ".cursor/hooks/session-start.sh"
     },
     {
@@ -213,14 +219,14 @@
     },
     {
       "canonical_relative_path": "canonical/orchestrator/HANDOFF-orch-hub-config-profiles.md",
-      "canonical_sha256": "925ac56c393f0ca25e0d885ac08453f29d08d3711c1c903b5daa3bc0f4bb903d",
-      "canonical_size_bytes": 8522,
+      "canonical_sha256": "758c91df4485585276b5e561b01c802c18c8b89be767604b8db301efb78f10c1",
+      "canonical_size_bytes": 8693,
       "target_relative_path": ".mandrel/orchestrator/HANDOFF-orch-hub-config-profiles.md"
     },
     {
       "canonical_relative_path": "canonical/orchestrator/HANDOFF-orch-hub-split-role-profiles.md",
-      "canonical_sha256": "5cce3c7b9232cec7a07bd38d073c0a3530981a921224ef321f852f69afdbc451",
-      "canonical_size_bytes": 10248,
+      "canonical_sha256": "d771a7a230b15b8fcb62efba2abefc1c7617c653be51a49639b1ee78dffa85a2",
+      "canonical_size_bytes": 10255,
       "target_relative_path": ".mandrel/orchestrator/HANDOFF-orch-hub-split-role-profiles.md"
     },
     {
@@ -231,20 +237,20 @@
     },
     {
       "canonical_relative_path": "canonical/orchestrator/README.md",
-      "canonical_sha256": "15eb2f935d7de2c37829c023edea047682bc7b0d6e897ea1c88e2e891a7b28a5",
-      "canonical_size_bytes": 40239,
+      "canonical_sha256": "a8e00ae282bc4f6ec55d1f58d95668ef23b78e2f915088f02665573d79be60c1",
+      "canonical_size_bytes": 46697,
       "target_relative_path": ".mandrel/orchestrator/README.md"
     },
     {
       "canonical_relative_path": "canonical/orchestrator/orchestrator.py",
-      "canonical_sha256": "1edd737e99c3c852e5a9d5e7a7e18a2e233e51d95c8dc415d61d33739d873eb4",
-      "canonical_size_bytes": 155674,
+      "canonical_sha256": "cdaec84aa52c9a93d811730877a70e3b8aafdca0017ec85344e561be00127383",
+      "canonical_size_bytes": 186246,
       "target_relative_path": ".mandrel/orchestrator/orchestrator.py"
     },
     {
       "canonical_relative_path": "canonical/orchestrator/orchestrator.toml",
-      "canonical_sha256": "818ccddecb40b068b090b333693412360301921dfacef73aad0545f49761c407",
-      "canonical_size_bytes": 2172,
+      "canonical_sha256": "04105372d02ff60ee1a06d8f60b21329fa8e4afa3cc44e625acf0c146a8b3a23",
+      "canonical_size_bytes": 2362,
       "target_relative_path": ".mandrel/orchestrator/orchestrator.toml"
     },
     {
@@ -333,8 +339,8 @@
     },
     {
       "canonical_relative_path": "canonical/orchestrator/prompts/entry/conduct-annex.md",
-      "canonical_sha256": "aaafe31802afa7d90bba4b168ea52d74541967609a52616b4f96d6bce2b2c126",
-      "canonical_size_bytes": 2470,
+      "canonical_sha256": "286a29e0eba2f7f28c405cebe344e93d5719bb64e34e26826e3cdc36510c4a73",
+      "canonical_size_bytes": 2666,
       "target_relative_path": ".mandrel/orchestrator/prompts/entry/conduct-annex.md"
     },
     {
@@ -426,6 +432,12 @@
       "canonical_sha256": "1e83245f9e7ffe06f01f8c70147edb4768b6be74c714fc8877caab762f108e34",
       "canonical_size_bytes": 28,
       "target_relative_path": ".mandrel/orchestrator/prompts/entry/sid-line.md"
+    },
+    {
+      "canonical_relative_path": "canonical/orchestrator/prompts/entry/split.md",
+      "canonical_sha256": "e8dc69fbd70d8937fa77552f34f1e1db7cbb0df81f828a47629d0fda77e155c4",
+      "canonical_size_bytes": 1031,
+      "target_relative_path": ".mandrel/orchestrator/prompts/entry/split.md"
     },
     {
       "canonical_relative_path": "canonical/orchestrator/prompts/entry/stall-ruling.md",
@@ -638,6 +650,12 @@
       "target_relative_path": ".mandrel/orchestrator/prompts/midflight/run-error-retry.md"
     },
     {
+      "canonical_relative_path": "canonical/orchestrator/prompts/midflight/split-incomplete.md",
+      "canonical_sha256": "4f94d265cbd0227ba8a363feffea537771c3ccd2a4e6346c6a1281f7597c3cb0",
+      "canonical_size_bytes": 427,
+      "target_relative_path": ".mandrel/orchestrator/prompts/midflight/split-incomplete.md"
+    },
+    {
       "canonical_relative_path": "canonical/orchestrator/prompts/midflight/violation-fix.md",
       "canonical_sha256": "f3811dd980f1d6dc77824c7cdb3faaeb27072f4ae6a76ecc8a456a43efaf291f",
       "canonical_size_bytes": 369,
@@ -675,8 +693,8 @@
     },
     {
       "canonical_relative_path": "canonical/orchestrator/prompts/postcheck-contract.md",
-      "canonical_sha256": "0af2e6e6be2a44abf5becc9605adcd1455172e715047ddf2cdad583974852ade",
-      "canonical_size_bytes": 2295,
+      "canonical_sha256": "fe42f12a751a485429ba405994e44dc08d7da84d36b629eb7cefc9724d063cf7",
+      "canonical_size_bytes": 2474,
       "target_relative_path": ".mandrel/orchestrator/prompts/postcheck-contract.md"
     },
     {
@@ -693,8 +711,8 @@
     },
     {
       "canonical_relative_path": "canonical/orchestrator/test_loop_mock.py",
-      "canonical_sha256": "02d9fa75928d7bce675b2071560215fe6ceadfe80b43c35402282108e26e97b6",
-      "canonical_size_bytes": 112863,
+      "canonical_sha256": "ab2a9904b185d29aa0a7c48253f0eb47d2df10962278cacff0c8ccb209c56c21",
+      "canonical_size_bytes": 165781,
       "target_relative_path": ".mandrel/orchestrator/test_loop_mock.py"
     },
     {
@@ -705,6 +723,6 @@
     }
   ],
   "schema_version": 1,
-  "source_git_commit": "5b41c21c7e74cae131d298193bcc0edb11fbdfb9",
+  "source_git_commit": "912573358e70d508553cee51067ddd1ed049d7ad",
   "source_repo": "mandrel"
 }
