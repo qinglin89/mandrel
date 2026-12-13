@@ -56,6 +56,14 @@ SUPPORTED_SOURCE_KIND = "orch-hub"
 SUPPORTED_COUNT_UNIT = "unique-completed-task"
 SUPPORTED_DEDUPLICATION = "source-repo-and-task"
 
+# What a fully-qualified ref looks like, mirroring the pattern every versioned
+# record spells the same way (`batch-rollback.schema.json` `source_ref`). The
+# reason is the reason there: a bare branch name, a tag, or a revision
+# expression answers from whichever working copy asks, and the source line is
+# the one thing about this policy that must mean the same commit in every
+# clone.
+_REF = re.compile(r"\Arefs/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)+\Z", re.ASCII)
+
 # The two storage ownerships of the contract's Data layout. Everything the
 # controller writes belongs to exactly one of them: ignored machine-local
 # runtime state under the runtime root, sanitized versioned records under the
@@ -101,6 +109,13 @@ class SourceConfig:
     token_env: str
     report_feed_path: str
     completed_l1_l2_only: bool
+
+
+@dataclass(frozen=True)
+class SourceLineConfig:
+    """The release ref that deployment status uses to identify the base protocol."""
+
+    ref: str
 
 
 @dataclass(frozen=True)
@@ -157,6 +172,7 @@ class EvolutionConfig:
     eligibility: EligibilityConfig
     analysis: AnalysisConfig
     storage: StorageConfig
+    source_line: SourceLineConfig | None = None
 
     @property
     def runtime_root(self) -> Path:
@@ -242,6 +258,9 @@ def load_config(repo_root: Path | None = None, *, config_path: Path | None = Non
         report_feed_path=_string(data, "source", "report_feed_path", path),
         completed_l1_l2_only=_bool(data, "source", "completed_l1_l2_only", path),
     )
+    # Older schema-1 workspaces can still read their existing lifecycle records.
+    # Only deployment placement needs an explicit release ref.
+    source_line = SourceLineConfig(ref=_ref(data, "source_line", "ref", path)) if "source_line" in data else None
     batch = BatchConfig(
         target_task_count=_int(data, "batch", "target_task_count", path),
         minimum_task_count=_int(data, "batch", "minimum_task_count", path),
@@ -279,6 +298,7 @@ def load_config(repo_root: Path | None = None, *, config_path: Path | None = Non
         path=path,
         sha256=sha256_bytes(raw_bytes),
         source=source,
+        source_line=source_line,
         batch=batch,
         eligibility=eligibility,
         analysis=analysis,
@@ -433,6 +453,19 @@ def _int(data: dict[str, object], section: str, key: str, path: Path) -> int:
     if not isinstance(value, int) or isinstance(value, bool):
         raise ConfigError(f"{path}: [{section}].{key} must be an integer")
     return value
+
+
+def _ref(data: dict[str, object], section: str, key: str, path: Path) -> str:
+    """Require a full ref so deployment status is independent of the current branch."""
+
+    value = _string(data, section, key, path)
+    if _REF.match(value):
+        return value
+    raise ConfigError(
+        f"{path}: [{section}].{key} must be a fully-qualified ref such as 'refs/heads/main', got {value!r}; a "
+        "bare name or a revision expression resolves against whichever working copy asks, and this names one "
+        "line for every clone"
+    )
 
 
 def _contained(data: dict[str, object], section: str, key: str, path: Path, root: Path) -> str:

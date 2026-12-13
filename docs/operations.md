@@ -165,20 +165,74 @@ Check every locally registered repo:
 python -m mandrel.cli status --all
 ```
 
-Status reads the target `.ai-deploy-manifest.json` and reports:
+Status asks two questions, of the target's two receipts. *Integrity* is the
+target against its own `.ai-deploy-manifest.json`: the bytes and modes the
+deploy left behind, still there. *Currency* is `.ai-deploy-lock.json` against
+the lines this repository is releasing — the commit at the configured source
+line, plus the latest sealed round of an open experiment when there is one. A
+target standing on either line is current.
+
+It reads no canonical files. Editing `canonical/` does not move any target's
+readiness, and neither does switching this checkout to another branch. "What
+would change if I deployed right now" is a different question, and
+`deploy --dry-run` is what answers it.
 
 - `in sync`
 - `missing manifest`
 - `target modified`
-- `canonical changed`
+- `unplaceable deployment`
+- `off the source line`
+- `unresolved source line`
 - `stale eager import`
 - `ambiguous memory entrypoint`
 - `shadowed skill`
 - `missing target file`
-- `extra deployed file`
 - `invalid manifest entry`
 
 Drift returns a nonzero exit code.
+
+### Placement against the source line
+
+This repository sets `[source_line].ref` in `evolution/config.toml` to
+`refs/heads/dev`. Keep that local ref available even when running status
+from another branch. Hub calls `mandrel status --json <target>` and uses the
+exit code for admission. It reads the line label from the same response.
+
+A lock states a source commit only where the deployment's own files, bytes and
+modes matched that commit's canonical tree exactly. The receipt therefore
+already says which commit the payload came from, proved once with both sides in
+hand, and nothing re-reads the target's files to check it.
+
+What that commit is compared *as* is the protocol it carries: the deployable
+canonical tree, read from the commit itself. A commit is a whole-repository
+identity and moves for work under `mandrel/`, `tests/`, `docs/` and `.ai/` that
+no target ever receives, so comparing commit strings would take every deployed
+target off the line the first time anyone committed a test.
+
+- `off the source line` — the payload came from a commit carrying neither the
+  current release's protocol nor the sealed candidate's. The detail names the
+  revision the target holds and the ones being released, because a commit is
+  what you redeploy from; redeploy. A release commit that changed nothing a
+  target receives moves no target.
+- `unplaceable deployment` — the target carries no lock, one this build cannot
+  read, one tying its payload to no commit, or one naming a commit whose
+  canonical tree this checkout does not hold. Nothing places what that target
+  holds, so no evaluation of it can be attributed to a protocol revision. The
+  last case is a fetch away from an answer; the rest want a redeploy from a
+  committed canonical tree.
+- `unresolved source line` — this repository could not name a line to place
+  anything against: the configured ref does not resolve in this checkout, or the
+  evolution policy does not read. Nothing is wrong with the target; the source
+  checkout is what needs attention.
+
+A target deployed at a sealed candidate is current, and is meant to be: it is
+running the change under measurement, and redeploying it would destroy the
+measurement. An experiment whose latest round is still taking work contributes
+no candidate, because a moving ref tip is a revision no report can be placed
+against afterwards.
+
+`status` needs no evolution workspace. A checkout with none releases on
+`refs/heads/main` and has no candidate.
 
 ### Memory entrypoints in `CLAUDE.md`
 
@@ -225,6 +279,165 @@ The manifest is target-local state: it includes rendered file hashes, modes,
 and local absolute paths, so it should remain ignored. The lockfile is portable:
 it records canonical file hashes, modes, and source commit information without
 target machine paths, so target repos may commit it for auditability.
+
+### The machine shape
+
+`status` takes `--json` for the same findings a script can read, on both forms:
+
+```bash
+python -m mandrel.cli status --json ../some-target-repo
+python -m mandrel.cli status --all --json
+```
+
+One envelope either way. A single target is a sweep of one, so a consumer parses
+the same document whichever flag was typed; `name` is the machine-local registry
+name a sweep walked the target under, and null for a target named by path.
+
+```json
+{
+  "schema_version": 2,
+  "source_lines": {
+    "ref": "refs/heads/main",
+    "base": "<full commit>",
+    "candidate": null,
+    "unresolved": []
+  },
+  "targets": [
+    {
+      "name": "some-target-repo",
+      "target_root": "/abs/path",
+      "in_sync": false,
+      "total_files": 42,
+      "placed_line": null,
+      "drifts": [
+        {
+          "kind": "off the source line",
+          "origin": "placement",
+          "subject": ".ai-deploy-lock.json",
+          "detail": "holds <full commit>; the lines being released are base <full commit>",
+          "placement": {
+            "reason": null,
+            "holds": "<full commit>",
+            "base": "<full commit>",
+            "candidate": null
+          }
+        }
+      ]
+    }
+  ]
+}
+```
+
+The example is ordered for reading; the command prints keys sorted, so the same
+findings produce byte-identical output.
+
+`source_lines` is stated once above the targets because that is how it is read:
+this repository's lines are resolved once per run and handed to every target, so
+a sweep cannot report two targets against two different readings.
+
+Findings come out in the order the prose prints them and carry everything it
+prints. `subject` is a target-relative path for every origin but `source`, where
+it names the line this checkout could not resolve. `placement` is null on every
+kind but the two placement ones. Exit codes are unchanged: 0 in sync, 1 drift,
+2 error — the flag changes what is printed and nothing about what was found.
+Failures still print prose on stderr.
+
+`placed_line` sits beside `drifts` rather than inside one, because a target
+standing on a line is a reading and not a finding.
+
+#### Origin — what diverged
+
+Each kind says what was found; `origin` says whose fault it is, which is the
+part a consumer acts on.
+
+| Origin | Meaning | Kinds |
+|---|---|---|
+| `target` | the target's files against what its deployment established | `target modified`, `missing target file`, `stale eager import`, `ambiguous memory entrypoint` |
+| `receipt` | the deploy receipt itself, before it can be believed about anything | `missing manifest`, `invalid manifest entry` |
+| `placement` | that receipt's revision against the lines being released | `unplaceable deployment`, `off the source line` |
+| `source` | this repository's own reading; the subject is not the target | `unresolved source line` |
+| `precedence` | a file outside the deployment winning over it | `shadowed skill` |
+
+Two of these are counter-intuitive and are the reason the label exists.
+
+`off the source line` is not "the target is broken". A target at a sealed
+candidate is at neither base nor drift and produces no finding at all; a target
+at the release before last is a plain redeploy. Which one it is depends on what
+the receipt holds against what is being released, so `placement` carries both
+rather than leaving the sentence to be parsed back apart. A release commit that
+changed nothing a target receives produces this finding on nobody.
+
+`unresolved source line` is this repository, not the target. Filed under the
+target's faults it sends somebody to redeploy a repository nothing was found
+wrong with.
+
+#### `placement.reason` — why a deployment places nothing
+
+`unplaceable deployment` is one kind and four next steps. A consumer folding
+them sends an operator to overwrite a target nothing was established about.
+
+| Reason | The receipt | Next step |
+|---|---|---|
+| `no-receipt` | absent | redeploy from committed canonical work |
+| `unreadable` | present, and this build cannot read it | look at the file |
+| `unstated` | present, and ties its payload to no commit | redeploy from committed canonical work |
+| `unreadable-protocol` | names a revision whose canonical tree this checkout does not hold | fetch, or repair a receipt naming an object that is no commit |
+
+`holds` is null for the first three and carries the stated revision for
+`unreadable-protocol` — the commit to go and fetch. Two ways reach that reason:
+the objects are absent here, or the id names no commit at all, since a tree or a
+blob passes the receipt's lexical shape check and is refused only when Git is
+asked. Neither is a redeploy.
+
+#### `placed_line` — which line a target is standing on
+
+A target passes on one of two lines, and passing looks identical either way:
+`in_sync: true` with no findings. Which line it is is the fact an evaluation
+report has to be attributed to, so it is stated per target rather than left to
+be inferred from an absence of drift.
+
+| Value | The target's receipt | What it means |
+|---|---|---|
+| `base` | carries the protocol at the configured source line | running the current release |
+| `candidate` | carries the protocol of the latest sealed round | running the change under measurement |
+
+Null is every way there is no line, and it never arrives alone: each of them
+also emits its own finding — the four `placement.reason` cases above,
+`off the source line`, `unresolved source line`, or the `missing manifest`
+reading that stops before the placement is asked. So `in_sync: true` implies a
+named line, and null with no finding is a bug in this surface rather than a
+state a target can be in.
+
+It is the same comparison `drifts[].placement` reports the negative side of,
+read once. A target naming a line carries no placement finding, and a target
+carrying one names no line; the two cannot disagree.
+
+Sealed is the only candidate that appears. An open round's ref tip moves, so a
+target deployed from it produces reports naming a tree nothing can afterwards
+identify.
+
+#### Versioning
+
+`schema_version` versions this payload and only this payload. It is deliberately
+not the `mandrel evolution status` schema version and is not tied to it in
+either direction: those version persisted lifecycle records under
+`evolution/schemas/`, this versions one CLI reading of two receipts and persists
+nothing. A shared counter would make every lifecycle change announce a breaking
+change to a deployment surface that did not move.
+
+The number is the promise of the payload's key set: every key added, removed, or
+repurposed moves it, an addition included. There is no minor half to file an
+addition in, and leaving one out would put payloads with and without a key into
+circulation under one number — which stops the version describing a shape at all
+and leaves a consumer probing for keys to learn what it has. Read the version;
+the fields it names are always present. Bumping costs nothing here because
+nothing persists a status payload, so no stored document is ever read back at an
+older version.
+
+| Version | Change |
+|---|---|
+| 2 | added `targets[].placed_line` |
+| 1 | the initial payload |
 
 ## Registry
 

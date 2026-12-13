@@ -11,7 +11,8 @@ from pathlib import Path
 
 import pytest
 
-from mandrel import cli, deploy, hashing, lockfile, manifest, paths
+from mandrel import cli, deploy, hashing, lockfile, manifest, paths, placement
+from mandrel.evolution import revisions
 
 
 def write(path: Path, content: str = "content\n") -> Path:
@@ -142,17 +143,36 @@ def make_source(tmp_path: Path) -> Path:
 
 
 def make_loader_source(tmp_path: Path) -> Path:
+    """A committed source whose loader carries the eager memory imports."""
+
     source = make_source(tmp_path)
     write(source / "canonical" / "repo-root" / "CLAUDE.md", CLAUDE_MD_WITH_MEMORY_IMPORTS)
+    commit_source(source)
     return source
 
 
 def deploy_to_tmp(tmp_path: Path) -> tuple[Path, Path, dict[str, object]]:
+    """A deployed target whose receipt places it on this source's source line.
+
+    Committed before the deploy, because that is the only state in which a lock
+    states a source commit at all — and a receipt stating none is a target
+    `status` cannot place, whatever else is true of its files.
+    """
+
     source = make_source(tmp_path)
+    commit_source(source)
     target = tmp_path / "target"
     target.mkdir()
     deployed = deploy.deploy_canonical(target, root=source, registry_file=tmp_path / "registry.json")
     return source, target, deployed
+
+
+# The line every temporary source releases on. Spelled here rather than taken
+# from `placement.DEFAULT_SOURCE_LINE`: what these tests assert is that `status`
+# judges against the line it was handed, and a suite that borrowed the fallback
+# would still pass if the parameter were ignored.
+SOURCE_BRANCH = "main"
+SOURCE_LINE = f"refs/heads/{SOURCE_BRANCH}"
 
 
 GIT_IDENTITY = ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"]
@@ -170,9 +190,13 @@ def git(source: Path, *arguments: str) -> str:
 
 def commit_source(source: Path) -> str:
     """The source checkout as a repository whose canonical payload is committed,
-    and the commit it is at — the only state in which a deploy may state one."""
+    and the commit it is at — the only state in which a deploy may state one.
 
-    git(source, "init", "-q")
+    The branch is named rather than left to Git: `init.defaultBranch` is a
+    machine setting, and the line a target is judged against has to be the same
+    one on every host that runs this suite."""
+
+    git(source, "init", "-q", "-b", SOURCE_BRANCH)
     git(source, "add", "-A")
     git(source, "commit", "-q", "-m", "canonical payload")
     return git(source, "rev-parse", "HEAD")
@@ -187,6 +211,30 @@ def deploy_from(source: Path, tmp_path: Path) -> Path:
 
 def drift_kinds(result: deploy.StatusResult) -> set[str]:
     return {drift.kind for drift in result.drifts}
+
+
+def lines_of(source: Path, *, candidate: str | None = None) -> placement.SourceLines:
+    """The identities a target deployed from this source may be standing on.
+
+    Through the payload mapping's own predicate, as the CLI hands it down: which
+    canonical files reach a target is what a protocol identity is keyed on, and a
+    suite with its own idea of that would agree with the production reading even
+    where both are wrong about the payload.
+    """
+
+    return placement.source_lines(
+        source,
+        ref=SOURCE_LINE,
+        candidate=candidate,
+        deploys=deploy.deploys_canonical_path,
+    )
+
+
+def status_of(target: Path, source: Path, **kwargs: object) -> deploy.StatusResult:
+    """Status as the CLI asks it: against the lines this source releases on,
+    resolved once and handed in, never re-derived from the working tree."""
+
+    return deploy.check_status(target, lines=lines_of(source), **kwargs)
 
 
 def test_file_hashing(tmp_path: Path) -> None:
@@ -606,22 +654,27 @@ def test_two_canonical_files_carried_to_one_target_path_stop_the_deploy(tmp_path
 
 
 def test_a_colliding_payload_is_refused_by_every_surface_that_reads_the_mapping(tmp_path: Path) -> None:
-    """Status and dry-run answer from the same mapping and would otherwise answer
-    as though the dropped file never existed: both key by target path, so the
-    collision collapses into one entry and a target short a canonical file's
-    bytes reads as in sync. The deployment, both receipts and the reading agree
-    because the mapping never hands any of them a payload it cannot resolve."""
+    """A dry-run would otherwise answer as though the dropped file never existed:
+    it keys by target path, so the collision collapses into one entry and the
+    preview describes a payload the deploy cannot carry. The deployment, both
+    receipts and the preview agree because the mapping never hands any of them a
+    payload it cannot resolve.
+
+    `status` is deliberately not on this list any more. It reads the target's own
+    receipts and the lines this repository releases, never the canonical tree, so
+    a payload that cannot currently be resolved is not something it can be asked
+    about — and a target deployed before the collision appeared is exactly as
+    ready as it was."""
 
     source = make_source(tmp_path)
     target = deploy_from(source, tmp_path)
-    assert deploy.check_status(target, root=source).in_sync
 
     write(source / "canonical" / "repo-root" / ".codex" / "config.toml", "a second claim on the codex config\n")
 
     with pytest.raises(deploy.PayloadError):
-        deploy.check_status(target, root=source)
-    with pytest.raises(deploy.PayloadError):
         deploy.preview_deploy(target, root=source)
+    with pytest.raises(deploy.PayloadError):
+        deploy.deploy_canonical(target, root=source, registry_file=tmp_path / "registry.json")
 
 
 def test_deploy_cli_reports_a_payload_it_cannot_resolve(
@@ -711,6 +764,162 @@ def test_normalization_variant_target_paths_are_one_target_file(tmp_path: Path) 
 
     assert "one file on a case- or normalization-insensitive volume" in str(refused.value)
     assert list(target.iterdir()) == []
+
+
+def identity_of(source: Path, revision: str) -> dict[str, tuple[str, bool]] | None:
+    """What protocol a commit carries, asked through the payload mapping's own
+    predicate — the one derivation every reader shares."""
+
+    return lockfile.canonical_identity(source, revision, deploys=deploy.deploys_canonical_path)
+
+
+def test_a_protocol_identity_is_keyed_on_canonical_paths_and_not_target_ones(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Where a bucket lands is not what it is. The exact case is on record: the
+    orchestrator payload moved from `.cursor/orchestrator/` to
+    `.mandrel/orchestrator/` and changed no canonical byte, so every target
+    running it before was running the same protocol after. Keying identity on
+    target paths would have called that a fleet-wide protocol change and sent
+    every managed repository through a redeploy to arrive at the same files.
+
+    The mapping is a filter here and nothing more, which the second half asserts
+    from the other side: a canonical file no target receives is not in the key
+    either, so editing it is not a protocol change."""
+
+    source = make_source(tmp_path)
+    head = commit_source(source)
+    before = identity_of(source, head)
+    assert before and all(path.startswith(f"{paths.CANONICAL_DIRNAME}/") for path in before)
+
+    monkeypatch.setitem(deploy.BUCKET_TARGET_PREFIXES, "orchestrator", ".elsewhere/orchestrator")
+    assert deploy.target_relative_path_for("canonical/orchestrator/orchestrator.py") != (
+        ".mandrel/orchestrator/orchestrator.py"
+    )
+    assert identity_of(source, head) == before
+
+    # And the filter's other edge: `canonical/codex/config.toml` is a local file
+    # the mapping carries nowhere, so no commit of it is a protocol change.
+    write(source / "canonical" / "codex" / "config.toml", 'model = "local"\n')
+    git(source, "add", "-A")
+    git(source, "commit", "-q", "-m", "a canonical file no target receives")
+    assert identity_of(source, git(source, "rev-parse", "HEAD")) == before
+
+
+def test_a_protocol_identity_carries_the_executable_bit(tmp_path: Path) -> None:
+    """A hook that arrives without its executable bit is a hook that cannot run,
+    and deployment copies the mode along with the bytes. Mode-blind identity
+    would call the broken protocol and the working one the same and leave the
+    target holding a contract nothing executes."""
+
+    source = make_source(tmp_path)
+    head = commit_source(source)
+    (source / "canonical" / "claude" / "skills" / "demo-skill" / "scan.sh").chmod(0o644)
+    git(source, "add", "-A")
+    git(source, "commit", "-q", "-m", "a hook that lost its bit")
+    stripped = git(source, "rev-parse", "HEAD")
+
+    before, after = identity_of(source, head), identity_of(source, stripped)
+    scan = "canonical/claude/skills/demo-skill/scan.sh"
+    assert before != after
+    # The bytes are the same object; the bit is the whole of the difference.
+    assert before[scan][0] == after[scan][0] and before[scan][1] and not after[scan][1]
+
+
+def test_a_protocol_this_checkout_cannot_read_is_never_equal_to_another(tmp_path: Path) -> None:
+    """`None` is "this checkout cannot say" and never an identity. Two revisions
+    nobody here can read are not thereby the same protocol, and a comparison that
+    let them be would place a target on a line by way of its own ignorance —
+    which is the one direction a readiness check may never fail in.
+
+    The shape is refused before Git is asked at all, for the reason every reader
+    of a revision refuses it: `ls-tree` resolves `HEAD` or a branch as readily as
+    an object id, and would answer about wherever this checkout is standing."""
+
+    source = make_source(tmp_path)
+    head = commit_source(source)
+    identities = lockfile.CanonicalIdentities(source, deploys=deploy.deploys_canonical_path)
+
+    assert identities.of(head) == identity_of(source, head)
+    assert identities.of("f" * 40) is None
+    assert identities.of("HEAD") is None and identities.of(head[:12]) is None
+    assert not identities.same("f" * 40, "e" * 40)
+    assert not identities.same(head, "f" * 40) and not identities.same("f" * 40, head)
+    assert identities.same(head, head)
+
+
+def test_an_object_id_that_names_no_commit_carries_no_protocol(tmp_path: Path) -> None:
+    """The shape rule is lexical and a tree id passes it. `ls-tree` takes a
+    *tree-ish*, so a commit's own root tree answers with that commit's canonical
+    entries exactly — meaning a receipt corrupted into naming a tree would have
+    been placed on the line as squarely as the commit it was cut from, and a
+    target nobody established anything about would read ready.
+
+    The peel is what makes the argument a revision. A tree and a blob dereference
+    to no commit, so Git refuses the question and the answer is the `None` every
+    other unanswerable revision gets — reported as `unplaceable deployment`,
+    which is the finding for a receipt this checkout could not place."""
+
+    source = make_source(tmp_path)
+    head = commit_source(source)
+    tree = git(source, "rev-parse", "HEAD^{tree}")
+    blob = git(source, "rev-parse", "HEAD:canonical/protocols/dev.md")
+
+    # Both are the same shape as a commit, and the tree is the one that matters:
+    # it answers `ls-tree` with the identity of the commit that holds it.
+    assert lockfile.is_object_id(tree) and lockfile.is_object_id(blob)
+    assert git(source, "ls-tree", "-r", tree, "--", "canonical") != ""
+    assert identity_of(source, tree) is None and identity_of(source, blob) is None
+    assert identity_of(source, head) is not None
+
+
+def test_an_annotated_tag_is_the_commit_it_names_here_as_it_is_to_ancestry(tmp_path: Path) -> None:
+    """Where the line is drawn, and why it is not drawn tighter. Ancestry asks
+    `merge-base --is-ancestor` of the same receipts (`evolution.revisions`),
+    which refuses a tree and a blob outright and dereferences an annotated tag to
+    the commit it names. `^{commit}` admits exactly that set, so the two readers
+    of one field answer for the same objects.
+
+    Demanding a literal commit object here would refuse a tag the other reader
+    places — one derivation calling a revision unreadable while another places
+    it, which is the divergence this whole function exists to end."""
+
+    source = make_source(tmp_path)
+    head = commit_source(source)
+    git(source, "tag", "-a", "v1", "-m", "a release tag")
+    tag = git(source, "rev-parse", "v1")
+
+    assert git(source, "cat-file", "-t", tag) == "tag" and tag != head
+    assert identity_of(source, tag) == identity_of(source, head)
+    # The reader this agrees with, asked the same way it asks in production.
+    assert revisions.contains(source, tag, head) is True
+    assert revisions.contains(source, git(source, "rev-parse", "HEAD^{tree}"), head) is None
+
+
+def test_a_protocol_is_read_once_per_revision_for_a_whole_sweep(tmp_path: Path) -> None:
+    """`status --all` walks many targets deployed from a handful of distinct
+    revisions, and a release assessment walks many reports the same way. Asking
+    Git per row costs a subprocess each and, worse, lets one sweep answer two
+    rows at the same revision differently because Git answered once and not
+    twice."""
+
+    source = make_source(tmp_path)
+    head = commit_source(source)
+    asked: list[str] = []
+    identities = lockfile.CanonicalIdentities(source, deploys=deploy.deploys_canonical_path)
+    original = lockfile.canonical_identity
+
+    def counted(root: Path, revision: str, **kwargs: object) -> object:
+        asked.append(revision)
+        return original(root, revision, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(lockfile, "canonical_identity", counted)
+        for _ in range(3):
+            assert identities.of(head) is not None
+            assert identities.of("f" * 40) is None
+
+    assert asked == [head, "f" * 40]
 
 
 def deployed_records(source: Path) -> list[lockfile.DeployedFile]:
@@ -832,7 +1041,7 @@ def test_deploy_preview_after_deploy_and_target_edit(tmp_path: Path) -> None:
 def test_status_in_sync(tmp_path: Path) -> None:
     source, target, _deployed = deploy_to_tmp(tmp_path)
 
-    result = deploy.check_status(target, root=source)
+    result = status_of(target, source)
 
     assert result.in_sync
     assert not result.drifts
@@ -842,7 +1051,7 @@ def test_status_target_modified(tmp_path: Path) -> None:
     source, target, _deployed = deploy_to_tmp(tmp_path)
     write(target / "CLAUDE.md", "local edit\n")
 
-    result = deploy.check_status(target, root=source)
+    result = status_of(target, source)
 
     assert "target modified" in drift_kinds(result)
     assert any(drift.target_relative_path == "CLAUDE.md" for drift in result.drifts)
@@ -859,7 +1068,7 @@ def test_status_sees_a_deployed_file_stripped_of_its_executable_bit(tmp_path: Pa
     script = ".claude/skills/demo-skill/scan.sh"
     (target / script).chmod(0o644)
 
-    result = deploy.check_status(target, root=source)
+    result = status_of(target, source)
 
     drifts = [drift for drift in result.drifts if drift.target_relative_path == script]
     assert [(drift.kind, drift.detail) for drift in drifts] == [("target modified", "mode differs")]
@@ -875,7 +1084,7 @@ def test_status_and_preview_read_one_target_state_the_same_way(tmp_path: Path) -
     (target / script).chmod(0o644)
     write(target / "CLAUDE.md", "local edit\n")
 
-    result = deploy.check_status(target, root=source)
+    result = status_of(target, source)
     preview = deploy.preview_deploy(target, root=source)
 
     assert not result.in_sync
@@ -896,26 +1105,28 @@ def test_status_reports_a_deployed_file_that_lost_both_its_bytes_and_its_mode(tm
     script = ".claude/skills/demo-skill/scan.sh"
     write(target / script, "#!/bin/sh\nlocal edit\n").chmod(0o644)
 
-    result = deploy.check_status(target, root=source)
+    result = status_of(target, source)
 
     drifts = [drift for drift in result.drifts if drift.target_relative_path == script]
     assert [(drift.kind, drift.detail) for drift in drifts] == [("target modified", "content and mode differ")]
 
 
-def test_status_blames_the_canonical_side_when_only_the_canonical_mode_moved(tmp_path: Path) -> None:
-    """Why the expected mode comes from the receipt and not from the canonical
-    item `check_status` already has in hand: with the source as the expectation,
-    a canonical file made executable after a deploy reads as a target somebody
-    edited, and the operator is sent to look at the wrong side."""
+def test_a_canonical_mode_that_moved_after_the_deploy_is_not_this_target_drift(tmp_path: Path) -> None:
+    """Why the expected mode is the receipt's: with the canonical tree as the
+    expectation, a file made executable after a deploy reads as a target somebody
+    edited, and the operator is sent to look at the wrong side. The target holds
+    exactly what its receipt describes, so it holds the revision that receipt
+    names — an uncommitted chmod in the maintainer's checkout is that checkout's
+    state and reaches no target."""
 
     source, target, _deployed = deploy_to_tmp(tmp_path)
     runbook = ".ai-protocol/workflow/runbook.md"
     (source / "canonical" / "workflow" / "runbook.md").chmod(0o755)
 
-    result = deploy.check_status(target, root=source)
+    result = status_of(target, source)
 
-    drifts = [drift for drift in result.drifts if drift.target_relative_path == runbook]
-    assert [(drift.kind, drift.detail) for drift in drifts] == [("canonical changed", "mode differs")]
+    assert not [drift for drift in result.drifts if drift.target_relative_path == runbook]
+    assert result.in_sync
 
 
 def test_status_reports_a_receipt_that_states_no_mode_and_still_checks_content(tmp_path: Path) -> None:
@@ -933,7 +1144,7 @@ def test_status_reports_a_receipt_that_states_no_mode_and_still_checks_content(t
     (target / script).chmod(0o644)
     write(target / "CLAUDE.md", "local edit\n")
 
-    result = deploy.check_status(target, root=source)
+    result = status_of(target, source)
 
     receipt = [drift for drift in result.drifts if drift.target_relative_path == paths.MANIFEST_FILENAME]
     assert len(receipt) == 1
@@ -956,12 +1167,109 @@ def test_status_treats_an_unreadable_recorded_mode_as_no_mode(tmp_path: Path, mo
     saved["files"][script][deploy.MODE_FIELD] = mode
     manifest.write_manifest(target, saved)
 
-    result = deploy.check_status(target, root=source)
+    result = status_of(target, source)
 
     assert not [drift for drift in result.drifts if drift.target_relative_path == script]
     assert [drift.detail for drift in result.drifts if drift.target_relative_path == paths.MANIFEST_FILENAME] == [
         f"1 of {result.total_files} records state no deployed mode; redeploy so status can check modes"
     ]
+
+
+@pytest.mark.parametrize("spelling", ("relative", "absolute"))
+def test_a_manifest_record_naming_a_file_outside_the_target_is_refused_before_it_is_read(
+    tmp_path: Path, spelling: str
+) -> None:
+    """Integrity is the receipt against the target and nothing else now, so the
+    containment the payload mapping used to imply has to be stated.
+
+    `target_root / "../x"` reads a file above the target and an absolute path
+    discards the target root outright. The record here carries the correct hash
+    for what it points at, which is what makes it dangerous rather than merely
+    wrong: unrefused, `status` counts a file the target does not contain as the
+    target's own and clears the deployment on the strength of its bytes."""
+
+    source, target, _deployed = deploy_to_tmp(tmp_path)
+    outside = write(tmp_path / "outside.txt", "not this target's\n")
+    escaping = f"../{outside.name}" if spelling == "relative" else str(outside)
+
+    saved = manifest.read_manifest(target)
+    saved["files"] = {
+        escaping: {
+            "canonical_relative_path": "canonical/protocols/dev.md",
+            "target_relative_path": escaping,
+            "sha256": hashing.sha256_file(outside),
+            "size_bytes": outside.stat().st_size,
+            deploy.MODE_FIELD: stat.S_IMODE(outside.stat().st_mode),
+        }
+    }
+    manifest.write_manifest(target, saved)
+
+    result = status_of(target, source, user_skills_root=tmp_path / "no-skills")
+
+    assert not result.in_sync
+    assert [(drift.kind, drift.target_relative_path) for drift in result.drifts] == [
+        ("invalid manifest entry", escaping)
+    ]
+
+
+def test_a_manifest_record_that_respells_a_contained_path_is_refused_with_them(tmp_path: Path) -> None:
+    """Inside the target, and still not a path a deploy wrote.
+
+    The spelling is an identity elsewhere in `status` — which record gets the
+    loader's normalized comparison, which records name deployed skills — so a
+    receipt free to write one file under two spellings is a receipt whose paths
+    no longer name one file. Refused rather than quietly normalized: a reader
+    that tidied the path into shape would be that second spelling."""
+
+    source, target, _deployed = deploy_to_tmp(tmp_path)
+    saved = manifest.read_manifest(target)
+    record = saved["files"].pop("CLAUDE.md")
+    record["target_relative_path"] = "./CLAUDE.md"
+    saved["files"]["./CLAUDE.md"] = record
+    manifest.write_manifest(target, saved)
+
+    result = status_of(target, source, user_skills_root=tmp_path / "no-skills")
+
+    assert [(drift.kind, drift.target_relative_path, drift.detail) for drift in result.drifts] == [
+        ("invalid manifest entry", "./CLAUDE.md", "the path is not normalized; a deploy writes 'CLAUDE.md'")
+    ]
+
+
+@pytest.mark.parametrize("interrupted", ("lock", "manifest"))
+def test_a_deploy_interrupted_between_its_receipts_leaves_a_target_that_reads_as_drift(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interrupted: str
+) -> None:
+    """The two halves of `status` read two documents, and neither document says
+    which deploy wrote it — so a pair left over from two deployments would read
+    as an intact target placed at a revision it is no longer running, and every
+    evaluation that target then produced would be attributed to the wrong side
+    of a release.
+
+    What decides that is the order the receipts are published in. The lock lands
+    first, so whichever write is interrupted, the stale document left behind is
+    a manifest whose hashes the payload on disk no longer matches."""
+
+    source, target, _deployed = deploy_to_tmp(tmp_path)
+    lines = lines_of(source)
+    contract = ".ai-protocol/protocols/dev.md"
+
+    git(source, "checkout", "-q", "-b", "off-the-line")
+    write(source / "canonical" / "protocols" / "dev.md", "revised dev contract\n")
+    git(source, "add", "-A")
+    git(source, "commit", "-q", "-m", "revised payload")
+
+    def interrupt(*arguments: object, **keywords: object) -> None:
+        raise OSError("no space left on device")
+
+    monkeypatch.setattr(*((lockfile, "write_lock") if interrupted == "lock" else (manifest, "write_manifest")), interrupt)
+    with pytest.raises(OSError):
+        deploy.deploy_canonical(target, root=source, registry_file=tmp_path / "registry.json")
+    monkeypatch.undo()
+
+    assert (target / contract).read_text(encoding="utf-8") == "revised dev contract\n"
+    result = deploy.check_status(target, lines=lines, user_skills_root=tmp_path / "no-skills")
+    assert not result.in_sync
+    assert [drift.target_relative_path for drift in result.drifts if drift.kind == "target modified"] == [contract]
 
 
 def test_manifest_records_the_mode_the_deploy_applied(tmp_path: Path) -> None:
@@ -978,8 +1286,7 @@ def test_manifest_records_the_mode_the_deploy_applied(tmp_path: Path) -> None:
 
 
 def test_status_allows_claude_md_target_memory_import_index_variants(tmp_path: Path) -> None:
-    source = make_source(tmp_path)
-    write(source / "canonical" / "repo-root" / "CLAUDE.md", CLAUDE_MD_WITH_MEMORY_IMPORTS)
+    source = make_loader_source(tmp_path)
     target = tmp_path / "target"
     target.mkdir()
     deploy.deploy_canonical(target, root=source, registry_file=tmp_path / "registry.json")
@@ -989,31 +1296,14 @@ def test_status_allows_claude_md_target_memory_import_index_variants(tmp_path: P
     target_text = target_text.replace("@.ai/conventions.md", "@.ai/conventions/index.md")
     write(target / "CLAUDE.md", target_text)
 
-    result = deploy.check_status(target, root=source)
-
-    assert result.in_sync
-    assert not result.drifts
-
-
-def test_status_allows_claude_md_canonical_memory_import_index_variants(tmp_path: Path) -> None:
-    source = make_source(tmp_path)
-    write(source / "canonical" / "repo-root" / "CLAUDE.md", CLAUDE_MD_WITH_MEMORY_IMPORTS)
-    target = tmp_path / "target"
-    target.mkdir()
-    deploy.deploy_canonical(target, root=source, registry_file=tmp_path / "registry.json")
-
-    canonical_text = CLAUDE_MD_WITH_MEMORY_IMPORTS.replace("@.ai/design.md", "@.ai/design/index.md")
-    write(source / "canonical" / "repo-root" / "CLAUDE.md", canonical_text)
-
-    result = deploy.check_status(target, root=source)
+    result = status_of(target, source)
 
     assert result.in_sync
     assert not result.drifts
 
 
 def test_status_allows_claude_md_memory_import_variants_with_legacy_manifest(tmp_path: Path) -> None:
-    source = make_source(tmp_path)
-    write(source / "canonical" / "repo-root" / "CLAUDE.md", CLAUDE_MD_WITH_MEMORY_IMPORTS)
+    source = make_loader_source(tmp_path)
     target = tmp_path / "target"
     target.mkdir()
     deploy.deploy_canonical(target, root=source, registry_file=tmp_path / "registry.json")
@@ -1025,15 +1315,14 @@ def test_status_allows_claude_md_memory_import_variants_with_legacy_manifest(tmp
     target_text = target_text.replace("@.ai/overview.md", "@.ai/overview/index.md")
     write(target / "CLAUDE.md", target_text)
 
-    result = deploy.check_status(target, root=source)
+    result = status_of(target, source)
 
     assert result.in_sync
     assert not result.drifts
 
 
 def test_status_rejects_claude_md_non_topic_memory_import_variant(tmp_path: Path) -> None:
-    source = make_source(tmp_path)
-    write(source / "canonical" / "repo-root" / "CLAUDE.md", CLAUDE_MD_WITH_MEMORY_IMPORTS)
+    source = make_loader_source(tmp_path)
     target = tmp_path / "target"
     target.mkdir()
     deploy.deploy_canonical(target, root=source, registry_file=tmp_path / "registry.json")
@@ -1042,7 +1331,7 @@ def test_status_rejects_claude_md_non_topic_memory_import_variant(tmp_path: Path
     target_text = target_text.replace("@.ai/map.md", "@.ai/map/index.md")
     write(target / "CLAUDE.md", target_text)
 
-    result = deploy.check_status(target, root=source)
+    result = status_of(target, source)
 
     assert "target modified" in drift_kinds(result)
     assert any(drift.target_relative_path == "CLAUDE.md" for drift in result.drifts)
@@ -1083,7 +1372,7 @@ def test_deploy_does_not_revert_directory_form_upgrade(tmp_path: Path) -> None:
     deploy.deploy_canonical(target, root=source, registry_file=tmp_path / "registry.json")
 
     assert loader_import(target, "design") == ".ai/design/index.md"
-    assert deploy.check_status(target, root=source).in_sync
+    assert status_of(target, source).in_sync
 
 
 def test_deploy_repairs_loader_left_on_pre_upgrade_path(tmp_path: Path) -> None:
@@ -1094,13 +1383,13 @@ def test_deploy_repairs_loader_left_on_pre_upgrade_path(tmp_path: Path) -> None:
     deploy.deploy_canonical(target, root=source, registry_file=tmp_path / "registry.json")
     upgrade_to_directory_form(target, "architecture")
 
-    stale = deploy.check_status(target, root=source)
+    stale = status_of(target, source)
     assert "stale eager import" in drift_kinds(stale)
 
     deploy.deploy_canonical(target, root=source, registry_file=tmp_path / "registry.json")
 
     assert loader_import(target, "architecture") == ".ai/architecture/index.md"
-    assert deploy.check_status(target, root=source).in_sync
+    assert status_of(target, source).in_sync
 
 
 def test_deploy_entrypoint_resolution_is_idempotent(tmp_path: Path) -> None:
@@ -1150,7 +1439,7 @@ def test_status_flags_stale_eager_import(tmp_path: Path) -> None:
     deploy.deploy_canonical(target, root=source, registry_file=tmp_path / "registry.json")
 
     upgrade_to_directory_form(target, "design")
-    result = deploy.check_status(target, root=source)
+    result = status_of(target, source)
 
     assert not result.in_sync
     assert "stale eager import" in drift_kinds(result)
@@ -1170,7 +1459,7 @@ def test_status_flags_ambiguous_entrypoint(tmp_path: Path) -> None:
     deploy.deploy_canonical(target, root=source, registry_file=tmp_path / "registry.json")
 
     write(target / ".ai" / "design" / "index.md", "design index\n")
-    result = deploy.check_status(target, root=source)
+    result = status_of(target, source)
 
     assert "ambiguous memory entrypoint" in drift_kinds(result)
     assert "ambiguous memory entrypoint" in deploy.format_status(result)
@@ -1203,7 +1492,7 @@ def test_status_flags_shadowed_skill(tmp_path: Path) -> None:
     user_skills = tmp_path / "home-skills"
     personal_skill(user_skills, "demo-skill")
 
-    result = deploy.check_status(target, root=source, user_skills_root=user_skills)
+    result = status_of(target, source, user_skills_root=user_skills)
 
     assert not result.in_sync
     assert "shadowed skill" in drift_kinds(result)
@@ -1221,13 +1510,13 @@ def test_status_silent_when_personal_skills_do_not_collide(tmp_path: Path) -> No
     user_skills = tmp_path / "home-skills"
     personal_skill(user_skills, "something-else")
 
-    assert deploy.check_status(target, root=source, user_skills_root=user_skills).in_sync
+    assert status_of(target, source, user_skills_root=user_skills).in_sync
 
 
 def test_status_silent_without_a_personal_skills_root(tmp_path: Path) -> None:
     source, target, _deployed = deploy_to_tmp(tmp_path)
 
-    result = deploy.check_status(target, root=source, user_skills_root=tmp_path / "absent")
+    result = status_of(target, source, user_skills_root=tmp_path / "absent")
 
     assert result.in_sync
     assert deploy.shadowed_skill_drifts(["demo-skill"], user_skills_root=tmp_path / "absent") == ()
@@ -1240,7 +1529,7 @@ def test_status_silent_for_personal_directory_that_is_not_a_skill(tmp_path: Path
     user_skills = tmp_path / "home-skills"
     (user_skills / "demo-skill").mkdir(parents=True)
 
-    assert deploy.check_status(target, root=source, user_skills_root=user_skills).in_sync
+    assert status_of(target, source, user_skills_root=user_skills).in_sync
 
 
 def test_status_cli_exits_nonzero_for_shadowed_skill(tmp_path: Path, monkeypatch, capsys) -> None:
@@ -1264,7 +1553,7 @@ def test_status_flags_router_entry_outside_legal_forms(tmp_path: Path) -> None:
     write(target / ".ai" / "design" / "principles.md", "principles\n")
     deploy.deploy_canonical(target, root=source, registry_file=tmp_path / "registry.json")
 
-    result = deploy.check_status(target, root=source)
+    result = status_of(target, source)
 
     assert "stale eager import" in drift_kinds(result)
     assert any(
@@ -1280,7 +1569,7 @@ def test_status_flags_router_entry_pointing_at_missing_file(tmp_path: Path) -> N
     deploy.deploy_canonical(target, root=source, registry_file=tmp_path / "registry.json")
     (target / ".ai" / "design.md").unlink()
 
-    result = deploy.check_status(target, root=source)
+    result = status_of(target, source)
 
     assert any(
         drift.kind == "stale eager import" and "does not exist" in drift.detail for drift in result.drifts
@@ -1293,7 +1582,7 @@ def test_status_clean_for_target_without_snapshot(tmp_path: Path) -> None:
     target.mkdir()
     deploy.deploy_canonical(target, root=source, registry_file=tmp_path / "registry.json")
 
-    assert deploy.check_status(target, root=source).in_sync
+    assert status_of(target, source).in_sync
     assert deploy.eager_import_drifts(target) == ()
 
 
@@ -1307,34 +1596,316 @@ def test_resolve_memory_entrypoint_matches_hook_fallback_order(tmp_path: Path) -
     assert deploy.resolve_memory_entrypoint(tmp_path / "empty", "design") == ".ai/design.md"
 
 
-def test_status_canonical_changed(tmp_path: Path) -> None:
-    source, target, _deployed = deploy_to_tmp(tmp_path)
-    write(source / "canonical" / "repo-root" / "CLAUDE.md", "canonical edit\n")
-
-    result = deploy.check_status(target, root=source)
-
-    assert "canonical changed" in drift_kinds(result)
-    assert any(drift.target_relative_path == "CLAUDE.md" for drift in result.drifts)
-
-
 def test_status_missing_target_file(tmp_path: Path) -> None:
     source, target, _deployed = deploy_to_tmp(tmp_path)
     (target / ".ai-protocol" / "protocols" / "dev.md").unlink()
 
-    result = deploy.check_status(target, root=source)
+    result = status_of(target, source)
 
     assert "missing target file" in drift_kinds(result)
     assert any(drift.target_relative_path == ".ai-protocol/protocols/dev.md" for drift in result.drifts)
 
 
-def test_status_extra_deployed_file_when_canonical_removed(tmp_path: Path) -> None:
+# --- which line the target is standing on ------------------------------------
+#
+# The half of `status` that used to compare the target's receipt against the
+# bytes in the maintainer's checkout. That referent was unattainable by
+# construction — an uncommitted tree is exactly the state a deploy refuses to
+# state a commit for — and it moved under an ordinary `git checkout`. What these
+# assert is that the answer is now a placement against named lines, and that it
+# holds still while the source checkout does whatever it likes.
+
+
+def branch_commit(source: Path, branch: str, message: str) -> str:
+    """One more canonical commit, landed on a branch of its own.
+
+    The source line is left where it was, which is what a sealed candidate
+    actually is: a revision this repository is measuring and not the one it is
+    releasing."""
+
+    git(source, "checkout", "-q", "-b", branch)
+    write(source / "canonical" / "protocols" / "dev.md", f"dev contract, {message}\n")
+    git(source, "add", "-A")
+    git(source, "commit", "-q", "-m", message)
+    return git(source, "rev-parse", "HEAD")
+
+
+def test_a_target_deployed_at_the_base_is_ready(tmp_path: Path) -> None:
+    """The ordinary case, asserted on the receipt rather than on a comparison:
+    the lock states the commit the deploy read the canonical tree at, and that
+    commit is the one the source line names."""
+
     source, target, _deployed = deploy_to_tmp(tmp_path)
+
+    lines = lines_of(source)
+    assert lockfile.read_lock(target)["source_git_commit"] == lines.base
+    assert status_of(target, source).in_sync
+
+
+def test_a_target_deployed_at_a_sealed_candidate_is_ready(tmp_path: Path) -> None:
+    """Two accepted identities, not one. A target running the change being
+    measured is a target the evaluation layer can attribute a report to, so
+    calling it drift would name a redeploy that would destroy the measurement."""
+
+    source = make_source(tmp_path)
+    base = commit_source(source)
+    candidate = branch_commit(source, "candidate", "the change under measurement")
+    target = deploy_from(source, tmp_path)
+    assert candidate != base
+    assert lockfile.read_lock(target)["source_git_commit"] == candidate
+
+    assert deploy.check_status(target, lines=lines_of(source, candidate=candidate)).in_sync
+
+    # And the same target, with nothing sealed, is somewhere this repository is
+    # not currently releasing from.
+    assert "off the source line" in drift_kinds(status_of(target, source))
+
+
+def test_a_target_on_neither_line_is_not_ready_and_the_placement_is_stated(tmp_path: Path) -> None:
+    """The finding has to carry both identities. "Not current" alone leaves an
+    operator unable to tell a target one release behind from one deployed off
+    somebody's branch, and those are different next steps."""
+
+    source = make_source(tmp_path)
+    base = commit_source(source)
+    stranded = branch_commit(source, "elsewhere", "work that was never released")
+    target = deploy_from(source, tmp_path)
+    sealed = "e" * 40
+
+    result = deploy.check_status(target, lines=lines_of(source, candidate=sealed))
+
+    assert not result.in_sync
+    drifts = [drift for drift in result.drifts if drift.kind == "off the source line"]
+    assert [drift.target_relative_path for drift in drifts] == [paths.LOCK_FILENAME]
+    assert stranded in drifts[0].detail
+    assert base in drifts[0].detail and sealed in drifts[0].detail
+    # Printable, or the drift is counted in the header and then never named.
+    assert "off the source line" in deploy.format_status(result)
+
+
+def test_a_commit_carrying_no_deployable_change_leaves_every_target_ready(tmp_path: Path) -> None:
+    """The live defect, at the surface that consumed it. Base moves on every
+    commit to the source line — a test, a document, a snapshot entry, a canonical
+    file the mapping carries nowhere — and under commit-string equality the first
+    such commit after a redeploy wave took the whole fleet off the line at once
+    while every target ran byte-identical protocol.
+
+    Readiness is what reads this, so the false positive is not cosmetic: it is a
+    redeploy wave nobody owes, and an operator who learns to ignore it is an
+    operator who will ignore the true one."""
+
+    source, target, _deployed = deploy_to_tmp(tmp_path)
+    deployed_from = lockfile.read_lock(target)["source_git_commit"]
+
+    write(source / "docs" / "operations.md", "an operator document no target receives\n")
+    write(source / "canonical" / "codex" / "config.toml", 'model = "local"\n')
+    git(source, "add", "-A")
+    git(source, "commit", "-q", "-m", "work outside every payload")
+    moved = git(source, "rev-parse", "HEAD")
+
+    assert lines_of(source).base == moved and moved != deployed_from
+    assert status_of(target, source).in_sync
+
+
+def test_a_receipt_this_checkout_cannot_read_the_tree_of_is_a_question_not_a_verdict(
+    tmp_path: Path,
+) -> None:
+    """A commit whose objects this clone does not hold places nothing, and
+    "places nothing" is not "somewhere else". Reported as the unanswered question
+    it is — the same finding as a receipt that states no commit at all — because
+    the next step is a fetch, and the other answer would send an operator to
+    overwrite a target nothing was established about."""
+
+    source, target, _deployed = deploy_to_tmp(tmp_path)
+    unheld = "f" * 40
+    lockfile.write_lock(target, {**lockfile.read_lock(target), "source_git_commit": unheld})
+
+    result = status_of(target, source)
+
+    assert [drift.kind for drift in result.drifts] == ["unplaceable deployment"]
+    assert result.drifts[0].target_relative_path == paths.LOCK_FILENAME
+    assert unheld in result.drifts[0].detail
+
+
+def test_a_receipt_naming_an_object_that_is_not_a_commit_is_a_question_not_a_clearance(
+    tmp_path: Path,
+) -> None:
+    """The same finding for the receipt that would otherwise have been cleared.
+    A commit's root tree is an object this clone holds, has the shape a receipt's
+    commit must have, and answers `ls-tree` with that commit's canonical entries
+    — so before the peel this target read as standing squarely on the base it was
+    deployed from, over a receipt no deploy could have written.
+
+    It is the dangerous direction of the two: an unheld commit at least fails
+    loudly, while this one produced a clearance. Held to `unplaceable deployment`
+    rather than to "off the line" for the reason every unanswered question is —
+    nothing was compared, so nothing about this target was established."""
+
+    source, target, _deployed = deploy_to_tmp(tmp_path)
+    deployed_from = lockfile.read_lock(target)["source_git_commit"]
+    tree = git(source, "rev-parse", f"{deployed_from}^{{tree}}")
+
+    assert status_of(target, source).in_sync, "the receipt places this target before it is corrupted"
+    lockfile.write_lock(target, {**lockfile.read_lock(target), "source_git_commit": tree})
+    result = status_of(target, source)
+
+    assert [drift.kind for drift in result.drifts] == ["unplaceable deployment"]
+    assert result.drifts[0].target_relative_path == paths.LOCK_FILENAME
+    assert tree in result.drifts[0].detail
+
+
+def test_uncommitted_canonical_work_changes_no_target_readiness(tmp_path: Path) -> None:
+    """The property the whole change exists for. Every managed target used to go
+    not-ready together the moment anything under `canonical/` was edited here —
+    and stayed that way until it was committed, since a dirty tree is precisely
+    what a deploy will not state a commit for."""
+
+    source, target, _deployed = deploy_to_tmp(tmp_path)
+    before = status_of(target, source)
+
+    write(source / "canonical" / "repo-root" / "CLAUDE.md", "canonical edit, uncommitted\n")
     (source / "canonical" / "protocols" / "dev.md").unlink()
+    write(source / "canonical" / "protocols" / "review.md", "a contract that was never deployed\n")
 
-    result = deploy.check_status(target, root=source)
+    assert before.in_sync
+    assert status_of(target, source).in_sync
 
-    assert "extra deployed file" in drift_kinds(result)
-    assert any(drift.target_relative_path == ".ai-protocol/protocols/dev.md" for drift in result.drifts)
+
+def test_moving_the_checkout_to_another_branch_changes_no_target_readiness(tmp_path: Path) -> None:
+    """A ref resolves to the same commit whichever branch this checkout sits on.
+    Reading the canonical tree instead made a maintainer's `git checkout` an
+    unannounced verdict on every repository they manage."""
+
+    source, target, _deployed = deploy_to_tmp(tmp_path)
+
+    branch_commit(source, "somewhere-else", "work on another branch")
+
+    assert git(source, "rev-parse", "--abbrev-ref", "HEAD") == "somewhere-else"
+    assert status_of(target, source).in_sync
+
+
+def test_a_target_with_no_receipt_to_place_is_not_ready(tmp_path: Path) -> None:
+    """Readiness used to be answered from the manifest alone, so a target with a
+    hash-correct manifest and no placeable lock passed — and then produced
+    evaluation reports the assessment layer had to throw away."""
+
+    source, target, _deployed = deploy_to_tmp(tmp_path)
+    (target / paths.LOCK_FILENAME).unlink()
+
+    result = status_of(target, source)
+
+    assert not result.in_sync
+    drifts = [drift for drift in result.drifts if drift.kind == "unplaceable deployment"]
+    assert [drift.target_relative_path for drift in drifts] == [paths.LOCK_FILENAME]
+    assert paths.LOCK_FILENAME in drifts[0].detail
+    assert "unplaceable deployment" in deploy.format_status(result)
+
+
+def test_a_receipt_that_ties_its_payload_to_no_commit_is_not_ready(tmp_path: Path) -> None:
+    """The receipt is present, well-formed, and states null — the deploy's own
+    answer for a payload it could not match to any commit. Nothing places what
+    that target holds, and the line being resolvable does not change it."""
+
+    source = make_source(tmp_path)
+    commit_source(source)
+    write(source / "canonical" / "protocols" / "dev.md", "dev contract, edited and never committed\n")
+    target = deploy_from(source, tmp_path)
+    assert lockfile.read_lock(target)["source_git_commit"] is None
+
+    result = status_of(target, source)
+
+    assert lines_of(source).known
+    assert [drift.kind for drift in result.drifts] == ["unplaceable deployment"]
+    assert "no source commit" in result.drifts[0].detail
+
+
+def test_a_checkout_that_names_no_line_does_not_blame_the_target(tmp_path: Path) -> None:
+    """A line this repository cannot resolve is this repository's state. Reported
+    — a reading that cleared every target it could not judge would be the silent
+    false clearance the whole placement exists to refuse — but reported against
+    the line, so nobody is sent to inspect a target that is fine."""
+
+    source, target, _deployed = deploy_to_tmp(tmp_path)
+
+    result = deploy.check_status(
+        target,
+        lines=placement.source_lines(source, ref="refs/heads/nowhere", deploys=deploy.deploys_canonical_path),
+    )
+
+    assert [drift.kind for drift in result.drifts] == ["unresolved source line"]
+    assert result.drifts[0].target_relative_path == "refs/heads/nowhere"
+    assert "refs/heads/nowhere" in result.drifts[0].detail
+    assert "unresolved source line" in deploy.format_status(result)
+
+
+def test_a_line_that_could_not_be_named_is_dropped_where_it_could_not_have_mattered(tmp_path: Path) -> None:
+    """A dropped candidate can only ever have added an acceptance, so it cannot
+    have produced a verdict against a target already standing on the base.
+    Reporting it there would take a target out of service over a reading that is
+    not about it; on a target that is placed nowhere, the same reason is part of
+    the finding."""
+
+    source, target, _deployed = deploy_to_tmp(tmp_path)
+    unread = placement.source_lines(
+        source,
+        ref=SOURCE_LINE,
+        unresolved=("the lineage does not read",),
+        deploys=deploy.deploys_canonical_path,
+    )
+
+    assert deploy.check_status(target, lines=unread).in_sync
+
+    moved_on = replace(unread, base="d" * 40)
+    detail = deploy.check_status(target, lines=moved_on).drifts[0].detail
+    assert "the lineage does not read" in detail
+
+
+def test_status_asks_the_source_repository_once_for_a_whole_sweep(tmp_path: Path, monkeypatch, capsys) -> None:
+    """One reading for the run. Resolving per target costs a Git call each and,
+    worse, lets a sweep report two targets against two different answers if the
+    source line moves underneath it."""
+
+    source, _first, _deployed = deploy_to_tmp(tmp_path)
+    second = tmp_path / "second-target"
+    second.mkdir()
+    registry_file = tmp_path / "registry.json"
+    deploy.deploy_canonical(second, root=source, registry_file=registry_file)
+    monkeypatch.setenv("MANDREL_SOURCE_ROOT", str(source))
+    monkeypatch.setenv("MANDREL_REGISTRY", str(registry_file))
+
+    readings = []
+    resolve = cli._source_lines
+
+    def record() -> placement.SourceLines:
+        readings.append(resolve())
+        return readings[-1]
+
+    monkeypatch.setattr(cli, "_source_lines", record)
+
+    assert cli.main(["status", "--all"]) == 0
+
+    assert len(readings) == 1
+    assert capsys.readouterr().out.count(deploy.STATUS_IN_SYNC) == 2
+
+
+def test_status_answers_in_a_checkout_that_runs_no_evolution_workspace(tmp_path: Path, monkeypatch, capsys) -> None:
+    """`status` is a deploy-layer question and may not require an evolution
+    policy to answer it. A checkout with no workspace releases on the deploy
+    layer's own line, and a target deployed from it is ready."""
+
+    source = make_source(tmp_path)
+    # On the branch the deploy layer's own line names, since with no policy to
+    # read that fallback is the only thing saying which line this checkout is on.
+    git(source, "init", "-q", "-b", placement.DEFAULT_SOURCE_LINE.rpartition("/")[2])
+    git(source, "add", "-A")
+    git(source, "commit", "-q", "-m", "canonical payload")
+    target = deploy_from(source, tmp_path)
+    monkeypatch.setenv("MANDREL_SOURCE_ROOT", str(source))
+    monkeypatch.setenv("MANDREL_REGISTRY", str(tmp_path / "registry.json"))
+
+    assert not (source / "evolution").exists()
+    assert cli.main(["status", str(target)]) == 0
+    assert deploy.STATUS_IN_SYNC in capsys.readouterr().out
 
 
 def test_deploy_excludes_forbidden_files(tmp_path: Path) -> None:
@@ -1563,3 +2134,496 @@ def test_deploy_cli_parser_has_orchestrator_bootstrap_flags() -> None:
     assert args.orchestrator_python == "python3.13"
     assert args.target == "../target"
     assert cli.build_parser().parse_args(["deploy", "../target"]).orchestrator_python is None
+
+
+# The machine surface. `status` used to speak prose and an exit code, so a
+# consumer read `ok` and scraped the first line for a reason — which conflates
+# every finding into one, including the one whose subject is this repository
+# rather than the target. What these assert is that the payload carries the
+# whole reading, that each finding says what diverged, and that the prose and
+# the exit code are untouched by any of it.
+
+
+def payload_of(target: Path, source: Path, **kwargs: object) -> dict[str, object]:
+    """The machine reading of one target, built as the CLI builds it."""
+
+    lines = lines_of(source)
+    result = deploy.check_status(target, lines=lines, **kwargs)
+    return deploy.status_payload([(None, result)], lines=lines)
+
+
+def sole_target(payload: dict[str, object]) -> dict[str, object]:
+    targets = payload["targets"]
+    assert isinstance(targets, list) and len(targets) == 1
+    return targets[0]
+
+
+def finding(payload: dict[str, object], kind: str) -> dict[str, object]:
+    found = [drift for drift in sole_target(payload)["drifts"] if drift["kind"] == kind]
+    assert len(found) == 1, f"expected one {kind!r} finding, got {found}"
+    return found[0]
+
+
+def test_every_drift_kind_carries_an_origin() -> None:
+    """An unlabelled kind is worse than an unlisted one: it reaches a consumer
+    as `null` and gets filed under whatever that consumer's default is, which is
+    the target — the one answer that is wrong for two of the kinds."""
+
+    unlabelled = sorted(set(deploy.STATUS_DRIFT_KINDS) - set(deploy.DRIFT_ORIGINS))
+    assert not unlabelled, f"{unlabelled} reach the payload with no origin"
+    stray = sorted(set(deploy.DRIFT_ORIGINS) - set(deploy.STATUS_DRIFT_KINDS))
+    assert not stray, f"DRIFT_ORIGINS labels {stray}, which is not a status kind"
+    origins = {
+        deploy.ORIGIN_TARGET,
+        deploy.ORIGIN_RECEIPT,
+        deploy.ORIGIN_PLACEMENT,
+        deploy.ORIGIN_SOURCE,
+        deploy.ORIGIN_PRECEDENCE,
+    }
+    assert set(deploy.DRIFT_ORIGINS.values()) <= origins
+
+
+def test_the_payload_carries_every_finding_the_prose_prints(tmp_path: Path) -> None:
+    """Both surfaces read one `StatusResult`, so the payload is held to the text
+    form's own list — same kinds, same count, same order. A finding printed to an
+    operator and missing from the payload is a drift a scheduled consumer reports
+    as absent."""
+
+    source, target, _deployed = deploy_to_tmp(tmp_path)
+    user_skills = tmp_path / "home-skills"
+    personal_skill(user_skills, "demo-skill")
+    write(target / ".claude" / "settings.json", '{"edited": true}\n')
+    (target / ".ai-protocol" / "protocols" / "dev.md").unlink()
+    (target / paths.LOCK_FILENAME).unlink()
+
+    result = deploy.check_status(target, lines=lines_of(source), user_skills_root=user_skills)
+    payload = payload_of(target, source, user_skills_root=user_skills)
+    printed = deploy.format_status(result)
+
+    reported = [str(drift["kind"]) for drift in sole_target(payload)["drifts"]]
+    assert len(reported) == len(result.drifts)
+    assert set(reported) == drift_kinds(result)
+    assert {"target modified", "missing target file", "unplaceable deployment", "shadowed skill"} <= set(reported)
+    # Report order, which is the order the operator reads them in.
+    assert reported == sorted(reported, key=deploy.STATUS_DRIFT_KINDS.index)
+    for drift in sole_target(payload)["drifts"]:
+        assert str(drift["subject"]) in printed
+    assert sole_target(payload)["in_sync"] is False
+    assert sole_target(payload)["total_files"] == result.total_files
+
+
+def test_a_target_off_the_line_carries_both_revisions_as_fields(tmp_path: Path) -> None:
+    """The counter-intuitive kind, and the one whose detail a consumer would
+    otherwise have to parse back apart. It is not "the target is broken": a
+    redeploy is owed, and which redeploy depends on what it holds against what
+    is being released — so both are fields."""
+
+    source = make_source(tmp_path)
+    base = commit_source(source)
+    sealed = branch_commit(source, "candidate", "the change under measurement")
+    stranded = branch_commit(source, "elsewhere", "work that was never released")
+    target = deploy_from(source, tmp_path)
+    lines = lines_of(source, candidate=sealed)
+
+    result = deploy.check_status(target, lines=lines)
+    payload = deploy.status_payload([(None, result)], lines=lines)
+    drift = [item for item in sole_target(payload)["drifts"] if item["kind"] == "off the source line"][0]
+
+    assert drift["origin"] == deploy.ORIGIN_PLACEMENT
+    assert drift["subject"] == paths.LOCK_FILENAME
+    assert drift["placement"] == {
+        "reason": None,
+        "holds": stranded,
+        "base": base,
+        "candidate": sealed,
+    }
+    # The same two facts the envelope states, and stated once for the run.
+    assert payload["source_lines"] == {
+        "ref": SOURCE_LINE,
+        "base": base,
+        "candidate": sealed,
+        "unresolved": [],
+    }
+
+
+def test_a_target_at_a_sealed_candidate_is_no_finding_at_all(tmp_path: Path) -> None:
+    """The other half of the counter-intuitive kind. A target running the change
+    under measurement is at neither base nor drift, and a payload that reported
+    it would name the one redeploy that destroys the measurement."""
+
+    source = make_source(tmp_path)
+    commit_source(source)
+    candidate = branch_commit(source, "candidate", "the change under measurement")
+    target = deploy_from(source, tmp_path)
+    lines = lines_of(source, candidate=candidate)
+
+    payload = deploy.status_payload([(None, deploy.check_status(target, lines=lines))], lines=lines)
+
+    assert sole_target(payload)["drifts"] == []
+    assert sole_target(payload)["in_sync"] is True
+
+
+def test_base_and_a_sealed_candidate_are_told_apart_by_the_payload(tmp_path: Path) -> None:
+    """The whole subject. Both targets pass — a sealed candidate is as correct a
+    place to stand as base is — so under findings alone the two are one payload:
+    `in_sync: true, drifts: []` twice, and no consumer can tell which protocol
+    either target is running. That is the fact an evaluation report has to be
+    attributed to, so folding the two loses the measurement rather than a
+    label."""
+
+    source = make_source(tmp_path)
+    base = commit_source(source)
+    at_base = tmp_path / "at-base"
+    at_base.mkdir()
+    deploy.deploy_canonical(at_base, root=source, registry_file=tmp_path / "registry.json")
+    candidate = branch_commit(source, "candidate", "the change under measurement")
+    at_candidate = tmp_path / "at-candidate"
+    at_candidate.mkdir()
+    deploy.deploy_canonical(at_candidate, root=source, registry_file=tmp_path / "registry.json")
+    assert base != candidate
+    lines = lines_of(source, candidate=candidate)
+
+    readings = [
+        (name, deploy.check_status(root, lines=lines))
+        for name, root in (("at-base", at_base), ("at-candidate", at_candidate))
+    ]
+    swept = deploy.status_payload(readings, lines=lines)
+
+    assert [item["in_sync"] for item in swept["targets"]] == [True, True]
+    assert [item["drifts"] for item in swept["targets"]] == [[], []]
+    assert [item["placed_line"] for item in swept["targets"]] == [placement.LINE_BASE, placement.LINE_CANDIDATE]
+    # And the single-target form is a sweep of one, so it says the same of each
+    # target down to the name — the one field that moves between the two forms.
+    for (_name, result), item in zip(readings, swept["targets"]):
+        assert sole_target(deploy.status_payload([(None, result)], lines=lines)) == {**item, "name": None}
+
+
+def test_a_target_with_no_manifest_states_a_line_like_every_other(tmp_path: Path) -> None:
+    """The reading that returns before the placement is asked, and the one path
+    that would otherwise publish no key at all. It is null rather than absent
+    because a field that appears and vanishes by case is one every consumer
+    branches on before it can read anything — and null rather than the line the
+    lock would have placed, because nothing here checked this target still holds
+    what that receipt describes."""
+
+    source, target, _deployed = deploy_to_tmp(tmp_path)
+    (target / paths.MANIFEST_FILENAME).unlink()
+
+    reading = sole_target(payload_of(target, source))
+
+    assert [drift["kind"] for drift in reading["drifts"]] == ["missing manifest"]
+    assert "placed_line" in reading
+    assert reading["placed_line"] is None
+
+
+def test_no_target_passes_without_naming_the_line_it_passed_on(tmp_path: Path) -> None:
+    """The invariant the surface already holds, stated where the new field could
+    break it. Every way a target places on no line emits its own finding, so a
+    null line always arrives with the reason beside it and `in_sync: true`
+    implies a named line. A payload that could pass with no line would be this
+    field's own bug: the state it exists to end, back under a new key."""
+
+    def deployed(case: str) -> tuple[Path, Path]:
+        """A source and a target of its own, so one case cannot disturb another."""
+
+        room = tmp_path / case
+        room.mkdir()
+        source = make_source(room)
+        commit_source(source)
+        target = room / "target"
+        target.mkdir()
+        deploy.deploy_canonical(target, root=source, registry_file=room / "registry.json")
+        return source, target
+
+    cases: list[tuple[str, Path, placement.SourceLines]] = []
+
+    source, target = deployed("no-receipt")
+    (target / paths.LOCK_FILENAME).unlink()
+    cases.append(("no receipt", target, lines_of(source)))
+
+    source, target = deployed("unreadable-receipt")
+    (target / paths.LOCK_FILENAME).write_text("not a receipt\n", encoding="utf-8")
+    cases.append(("unreadable receipt", target, lines_of(source)))
+
+    source, target = deployed("unread-protocol")
+    lockfile.write_lock(target, {**lockfile.read_lock(target), "source_git_commit": "f" * 40})
+    cases.append(("unread protocol", target, lines_of(source)))
+
+    source, target = deployed("missing-manifest")
+    (target / paths.MANIFEST_FILENAME).unlink()
+    cases.append(("missing manifest", target, lines_of(source)))
+
+    source, target = deployed("unresolved-line")
+    cases.append(
+        (
+            "unresolved line",
+            target,
+            placement.source_lines(source, ref="refs/heads/nowhere", deploys=deploy.deploys_canonical_path),
+        )
+    )
+
+    room = tmp_path / "unstated"
+    room.mkdir()
+    source = make_source(room)
+    commit_source(source)
+    write(source / "canonical" / "protocols" / "dev.md", "dev contract, edited and never committed\n")
+    target = room / "target"
+    target.mkdir()
+    deploy.deploy_canonical(target, root=source, registry_file=room / "registry.json")
+    cases.append(("unstated receipt", target, lines_of(source)))
+
+    room = tmp_path / "off-the-line"
+    room.mkdir()
+    source = make_source(room)
+    commit_source(source)
+    branch_commit(source, "elsewhere", "work that was never released")
+    target = room / "target"
+    target.mkdir()
+    deploy.deploy_canonical(target, root=source, registry_file=room / "registry.json")
+    cases.append(("off the line", target, lines_of(source)))
+
+    for case, target, lines in cases:
+        reading = sole_target(deploy.status_payload([(None, deploy.check_status(target, lines=lines))], lines=lines))
+        assert reading["placed_line"] is None, f"{case} named a line it was not placed on"
+        assert reading["drifts"], f"{case} states no line and no reason for it"
+        assert reading["in_sync"] is False, f"{case} passed without naming a line"
+
+
+def test_the_line_and_the_placement_findings_are_one_answer(tmp_path: Path) -> None:
+    """`drifts[].placement` already spells every negative case; this field is the
+    same comparison read from the positive end, out of the same `place` call. So
+    a target naming a line carries no placement finding and one carrying a
+    placement finding names no line — two derivations of one comparison are two
+    that can disagree, and a payload asserting both is one a consumer has no way
+    to act on.
+
+    Asserted on a target whose *files* diverged, because that is where the two
+    halves come apart: integrity is the manifest against the target and currency
+    is the lock against the lines, so a modified target is still placed exactly
+    where it was deployed from."""
+
+    source, target, _deployed = deploy_to_tmp(tmp_path)
+    write(target / ".claude" / "settings.json", '{"edited": true}\n')
+
+    reading = sole_target(payload_of(target, source))
+
+    assert reading["in_sync"] is False
+    assert [drift["kind"] for drift in reading["drifts"]] == ["target modified"]
+    assert reading["placed_line"] == placement.LINE_BASE
+    assert not [
+        drift
+        for drift in reading["drifts"]
+        if drift["origin"] in (deploy.ORIGIN_PLACEMENT, deploy.ORIGIN_SOURCE)
+    ]
+
+
+def test_an_unresolved_line_is_this_repository_and_never_the_target(tmp_path: Path) -> None:
+    """The one kind whose subject is not the target. Filed under the target's
+    faults it sends somebody to redeploy a repository nothing was found wrong
+    with — so the origin says `source`, and the subject names the line rather
+    than pretending to be a path inside the target."""
+
+    source, target, _deployed = deploy_to_tmp(tmp_path)
+    lines = placement.source_lines(source, ref="refs/heads/nowhere", deploys=deploy.deploys_canonical_path)
+
+    payload = deploy.status_payload([(None, deploy.check_status(target, lines=lines))], lines=lines)
+    drift = sole_target(payload)["drifts"][0]
+
+    assert drift["kind"] == "unresolved source line"
+    assert drift["origin"] == deploy.ORIGIN_SOURCE
+    assert drift["subject"] == "refs/heads/nowhere"
+    assert drift["placement"] is None
+    assert payload["source_lines"]["base"] is None
+    assert payload["source_lines"]["unresolved"] == list(lines.unresolved)
+
+
+def test_a_receipt_naming_a_revision_this_clone_cannot_read_keeps_the_revision(tmp_path: Path) -> None:
+    """The fourth cause, and the one a folded label misroutes. Nothing was
+    established about this target — the objects are simply absent here — so the
+    next step is a fetch, and the payload states which commit to fetch."""
+
+    source, target, _deployed = deploy_to_tmp(tmp_path)
+    unheld = "f" * 40
+    lockfile.write_lock(target, {**lockfile.read_lock(target), "source_git_commit": unheld})
+
+    drift = finding(payload_of(target, source), "unplaceable deployment")
+
+    assert drift["origin"] == deploy.ORIGIN_PLACEMENT
+    assert drift["placement"]["reason"] == deploy.UNPLACEABLE_UNREADABLE_PROTOCOL
+    assert drift["placement"]["holds"] == unheld
+
+
+def test_an_object_id_that_is_not_a_commit_reads_as_the_same_unread_protocol(tmp_path: Path) -> None:
+    """Two ways into that cause and one reason: a tree passes the receipt's
+    lexical shape check and is refused only when Git is asked. Both leave the
+    protocol unread, which is why one reason covers them — and both are a
+    corrupt receipt or an absent object rather than the redeploy the other
+    unplaceable reasons name."""
+
+    source, target, _deployed = deploy_to_tmp(tmp_path)
+    tree = git(source, "rev-parse", f"{lockfile.read_lock(target)['source_git_commit']}^{{tree}}")
+    lockfile.write_lock(target, {**lockfile.read_lock(target), "source_git_commit": tree})
+
+    drift = finding(payload_of(target, source), "unplaceable deployment")
+
+    assert drift["placement"]["reason"] == deploy.UNPLACEABLE_UNREADABLE_PROTOCOL
+    assert drift["placement"]["holds"] == tree
+
+
+def test_a_target_with_no_receipt_places_nothing_and_holds_nothing(tmp_path: Path) -> None:
+    source, target, _deployed = deploy_to_tmp(tmp_path)
+    (target / paths.LOCK_FILENAME).unlink()
+
+    drift = finding(payload_of(target, source), "unplaceable deployment")
+
+    assert drift["placement"]["reason"] == deploy.UNPLACEABLE_NO_RECEIPT
+    assert drift["placement"]["holds"] is None
+
+
+def test_a_receipt_this_build_cannot_read_is_its_own_reason(tmp_path: Path) -> None:
+    source, target, _deployed = deploy_to_tmp(tmp_path)
+    (target / paths.LOCK_FILENAME).write_text("not a receipt\n", encoding="utf-8")
+
+    drift = finding(payload_of(target, source), "unplaceable deployment")
+
+    assert drift["placement"]["reason"] == deploy.UNPLACEABLE_UNREADABLE_RECEIPT
+    assert drift["placement"]["holds"] is None
+
+
+def test_a_receipt_tying_its_payload_to_no_commit_is_its_own_reason(tmp_path: Path) -> None:
+    source = make_source(tmp_path)
+    commit_source(source)
+    write(source / "canonical" / "protocols" / "dev.md", "dev contract, edited and never committed\n")
+    target = deploy_from(source, tmp_path)
+
+    drift = finding(payload_of(target, source), "unplaceable deployment")
+
+    assert drift["placement"]["reason"] == deploy.UNPLACEABLE_UNSTATED
+    assert drift["placement"]["holds"] is None
+
+
+def test_the_four_unplaceable_reasons_are_the_four_the_surface_publishes() -> None:
+    """One kind, four next steps. A consumer folding them sends an operator to
+    overwrite a target nothing was established about."""
+
+    assert set(deploy.UNPLACEABLE_REASONS) == {
+        deploy.UNPLACEABLE_NO_RECEIPT,
+        deploy.UNPLACEABLE_UNREADABLE_RECEIPT,
+        deploy.UNPLACEABLE_UNSTATED,
+        deploy.UNPLACEABLE_UNREADABLE_PROTOCOL,
+    }
+    # Three of them are the deploy layer's existing strings; one spelling only,
+    # or a reason means one thing here and another on the evolution console.
+    assert deploy.UNPLACEABLE_NO_RECEIPT == placement.UNPLACED_NO_RECEIPT
+    assert deploy.UNPLACEABLE_UNREADABLE_RECEIPT == placement.UNPLACED_UNREADABLE
+    assert deploy.UNPLACEABLE_UNSTATED == placement.UNPLACED_UNSTATED
+    assert deploy.UNPLACEABLE_UNREADABLE_PROTOCOL not in (
+        placement.UNPLACED_NO_RECEIPT,
+        placement.UNPLACED_UNREADABLE,
+        placement.UNPLACED_UNSTATED,
+    )
+
+
+def test_the_payload_version_is_not_the_evolution_lifecycle_version(monkeypatch) -> None:
+    """Two documents, two counters. A shared one makes every lifecycle change
+    announce a breaking change to a deployment surface that did not move."""
+
+    from mandrel.evolution import phase
+
+    payload = deploy.status_payload([], lines=placement.SourceLines(ref=None, base=None, candidate=None))
+    monkeypatch.setattr(phase, "SCHEMA_VERSION", phase.SCHEMA_VERSION + 100)
+
+    assert payload["schema_version"] == deploy.STATUS_SCHEMA_VERSION
+    assert deploy.status_payload([], lines=placement.SourceLines(ref=None, base=None, candidate=None)) == payload
+
+
+def test_status_json_prints_a_deterministic_payload_and_the_same_exit_code(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """The flag changes what is printed and nothing about what was found."""
+
+    source, target, _deployed = deploy_to_tmp(tmp_path)
+    write(target / ".claude" / "settings.json", '{"edited": true}\n')
+    monkeypatch.setenv("MANDREL_SOURCE_ROOT", str(source))
+    monkeypatch.setenv("MANDREL_CLAUDE_SKILLS_ROOT", str(tmp_path / "no-skills"))
+
+    assert cli.main(["status", "--json", str(target)]) == 1
+    first = capsys.readouterr().out
+    assert cli.main(["status", "--json", str(target)]) == 1
+    assert capsys.readouterr().out == first
+
+    payload = json.loads(first)
+    assert payload["schema_version"] == deploy.STATUS_SCHEMA_VERSION
+    assert [item["name"] for item in payload["targets"]] == [None]
+    assert payload["targets"][0]["target_root"] == str(target.resolve())
+    assert [drift["kind"] for drift in payload["targets"][0]["drifts"]] == ["target modified"]
+    assert payload["targets"][0]["drifts"][0]["origin"] == deploy.ORIGIN_TARGET
+    assert payload["targets"][0]["placed_line"] == placement.LINE_BASE
+
+
+def test_status_prose_and_exit_code_are_unchanged_without_the_flag(tmp_path: Path, monkeypatch, capsys) -> None:
+    """The prose is the surface an operator already reads, so it is held to the
+    formatter byte for byte rather than to a substring."""
+
+    source, target, _deployed = deploy_to_tmp(tmp_path)
+    write(target / ".claude" / "settings.json", '{"edited": true}\n')
+    monkeypatch.setenv("MANDREL_SOURCE_ROOT", str(source))
+    monkeypatch.setenv("MANDREL_CLAUDE_SKILLS_ROOT", str(tmp_path / "no-skills"))
+
+    exit_code = cli.main(["status", str(target)])
+
+    expected = deploy.format_status(
+        deploy.check_status(target, lines=lines_of(source), user_skills_root=tmp_path / "no-skills"),
+        label=str(target.resolve()),
+    )
+    assert exit_code == 1
+    assert capsys.readouterr().out == expected + "\n"
+
+
+def test_the_sweep_and_one_target_share_one_envelope(tmp_path: Path, monkeypatch, capsys) -> None:
+    """The text form gives `--all` no envelope — blocks separated by blank lines
+    — so a consumer parses one shape for one target and another for many. Here a
+    single target is a sweep of one, and the registry name is the only field
+    that moves."""
+
+    source, first, _deployed = deploy_to_tmp(tmp_path)
+    second = tmp_path / "second-target"
+    second.mkdir()
+    registry_file = tmp_path / "registry.json"
+    deploy.deploy_canonical(second, root=source, registry_file=registry_file)
+    monkeypatch.setenv("MANDREL_SOURCE_ROOT", str(source))
+    monkeypatch.setenv("MANDREL_REGISTRY", str(registry_file))
+    monkeypatch.setenv("MANDREL_CLAUDE_SKILLS_ROOT", str(tmp_path / "no-skills"))
+
+    assert cli.main(["status", "--all", "--json"]) == 0
+    swept = json.loads(capsys.readouterr().out)
+    assert cli.main(["status", "--json", str(first)]) == 0
+    single = json.loads(capsys.readouterr().out)
+
+    assert swept.keys() == single.keys()
+    assert swept["source_lines"] == single["source_lines"]
+    # The registry's own order, which is the order the prose walks too.
+    assert [item["name"] for item in swept["targets"]] == ["second-target", "target"]
+    assert [item["placed_line"] for item in swept["targets"]] == [placement.LINE_BASE, placement.LINE_BASE]
+    assert [item["target_root"] for item in swept["targets"]] == [str(second.resolve()), str(first.resolve())]
+    assert swept["targets"][1] == {**single["targets"][0], "name": "target"}
+
+
+def test_a_machine_sweep_of_nothing_is_no_targets_rather_than_a_sentence(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """`No registered repos.` is prose a consumer would have to recognise. The
+    payload says it in the shape it already parses."""
+
+    source, _target, _deployed = deploy_to_tmp(tmp_path)
+    monkeypatch.setenv("MANDREL_SOURCE_ROOT", str(source))
+    monkeypatch.setenv("MANDREL_REGISTRY", str(tmp_path / "empty-registry.json"))
+
+    assert cli.main(["status", "--all", "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+
+    assert payload["targets"] == []
+    assert payload["schema_version"] == deploy.STATUS_SCHEMA_VERSION
+
+    assert cli.main(["status", "--all"]) == 0
+    assert capsys.readouterr().out == "No registered repos.\n"

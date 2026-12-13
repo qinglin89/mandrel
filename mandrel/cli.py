@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from . import deploy, lockfile, manifest, registry
+from . import deploy, lockfile, manifest, placement, registry
 from .evolution import errors as evolution_errors
 
 
@@ -93,6 +93,11 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
     status_parser = subparsers.add_parser("status", help="check a target repo for drift")
     status_parser.add_argument("target", nargs="?", help="target repo path")
     status_parser.add_argument("--all", action="store_true", help="check every repo in the local registry")
+    status_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="print the same findings as a machine payload, each labelled by what diverged",
+    )
 
     registry_parser = subparsers.add_parser("registry", help="manage local repo registry")
     registry_subparsers = registry_parser.add_subparsers(dest="registry_command", required=True)
@@ -1008,15 +1013,53 @@ def _evolution_feed(config, feed_dir: str | None):
     return hub.feed_from_config(config, environ=os.environ)
 
 
-def _status_all() -> int:
+def _source_lines() -> placement.SourceLines:
+    """The canonical identities a deployed target may be standing on.
+
+    Asked of the evolution layer because that is where both halves are known —
+    the configured source line and the sealed candidate of an open experiment —
+    and asked there even in a checkout that runs no experiments, which is the
+    case it degrades to base alone for. Read once per run rather than inside
+    `check_status`, so a sweep asks this repository once instead of once per
+    target and cannot report two targets against two different readings.
+    """
+
+    from .evolution import deployment as evolution_deployment
+    from .paths import source_root
+
+    return evolution_deployment.source_lines(source_root())
+
+
+def _status_json(targets: list[tuple[str | None, deploy.StatusResult]], lines: placement.SourceLines) -> int:
+    """Print the machine payload and answer with the same code the prose does.
+
+    Exit status is the flag's one invariant: `--json` changes what is printed and
+    nothing about what was found, so a caller that reads the code today keeps
+    reading the code after it starts reading the payload.
+    """
+
+    print(json.dumps(deploy.status_payload(targets, lines=lines), indent=2, sort_keys=True))
+    return 1 if any(not result.in_sync for _name, result in targets) else 0
+
+
+def _status_all(lines: placement.SourceLines, *, machine: bool) -> int:
     entries = registry.load_registry()
+    if machine:
+        # An empty registry is an empty target list rather than a sentence: the
+        # payload's shape is what a consumer branches on, and "nothing is
+        # registered on this machine" is already what no targets says.
+        return _status_json(
+            [(str(entry["name"]), deploy.check_status(entry["path"], lines=lines)) for entry in entries],
+            lines,
+        )
+
     if not entries:
         print("No registered repos.")
         return 0
 
     has_drift = False
     for index, entry in enumerate(entries):
-        result = deploy.check_status(entry["path"])
+        result = deploy.check_status(entry["path"], lines=lines)
         has_drift = has_drift or not result.in_sync
         if index:
             print()
@@ -1061,10 +1104,14 @@ def main(argv: list[str] | None = None) -> int:
             if args.all:
                 if args.target:
                     parser.error("status accepts either a target path or --all, not both")
-                return _status_all()
+                return _status_all(_source_lines(), machine=args.json)
             if not args.target:
                 parser.error("status requires a target path unless --all is set")
-            result = deploy.check_status(args.target)
+            lines = _source_lines()
+            result = deploy.check_status(args.target, lines=lines)
+            if args.json:
+                # Named by path, so there is no registry name to state.
+                return _status_json([(None, result)], lines)
             print(deploy.format_status(result, label=str(Path(args.target).expanduser().resolve())))
             return 0 if result.in_sync else 1
 

@@ -22,7 +22,7 @@ import re
 from fnmatch import fnmatch
 from pathlib import Path
 
-from mandrel import deploy, paths
+from mandrel import deploy, paths, placement
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -155,6 +155,73 @@ def test_operations_lists_the_whole_status_vocabulary() -> None:
     assert "docs/operations.md" in _read(README), (
         "README removes status reference detail without linking the operator "
         "reference that owns it"
+    )
+
+
+def _operations_section(heading: str) -> str:
+    """One `docs/operations.md` subsection, up to the next heading of any depth."""
+
+    body = _read(OPERATIONS)
+    assert heading in body, f"{OPERATIONS.name} has no {heading!r} section"
+    rest = body[body.index(heading) + len(heading) :]
+    following = re.search(r"^#{2,6} ", rest, re.MULTILINE)
+    return rest[: following.start()] if following else rest
+
+
+def test_operations_labels_every_status_kind_with_the_origin_the_payload_publishes() -> None:
+    """`origin` is what a consumer routes on, and the document is where a
+    consumer learns what each value means. A kind labelled one way in the payload
+    and another in the reference is worse than an unlabelled one: the reader acts
+    on the reference and the scheduler acts on the payload."""
+
+    documented: dict[str, str] = {}
+    for origin, _meaning, kinds in re.findall(
+        r"^\| `(\w+)` \| (.*?) \| (.*?) \|$", _operations_section("#### Origin"), re.MULTILINE
+    ):
+        for kind in BACKTICKED.findall(kinds):
+            documented[kind] = origin
+    assert documented == deploy.DRIFT_ORIGINS, (
+        f"{OPERATIONS.relative_to(REPO_ROOT)} and deploy.DRIFT_ORIGINS disagree "
+        "about which origin a status kind carries"
+    )
+
+
+def test_operations_lists_every_reason_a_deployment_places_nothing() -> None:
+    """One kind and four next steps. A reason the payload emits and the document
+    does not name is one a consumer has no route to act on."""
+
+    documented = set(
+        re.findall(r"^\| `([\w-]+)` \|", _operations_section("#### `placement.reason`"), re.MULTILINE)
+    )
+    assert documented == set(deploy.UNPLACEABLE_REASONS), (
+        f"{OPERATIONS.relative_to(REPO_ROOT)} presents the unplaceable reasons "
+        "as an exhaustive set and disagrees with deploy.UNPLACEABLE_REASONS"
+    )
+
+
+def test_operations_names_both_lines_a_target_can_be_placed_on() -> None:
+    """`placed_line` is the payload's positive answer, and the document is where
+    a consumer learns what its values mean. A line the surface can publish and
+    the reference does not name is one a reader treats as an unexpected value."""
+
+    documented = set(
+        re.findall(r"^\| `([\w-]+)` \|", _operations_section("#### `placed_line`"), re.MULTILINE)
+    )
+    assert documented == {placement.LINE_BASE, placement.LINE_CANDIDATE}, (
+        f"{OPERATIONS.relative_to(REPO_ROOT)} presents the lines a target can stand on "
+        "as an exhaustive set and disagrees with placement's own names for them"
+    )
+
+
+def test_operations_shows_the_payload_version_it_documents() -> None:
+    """The example is what a consumer reads the shape off. Shown at a version
+    other than the one the surface emits, it describes a payload nobody gets —
+    and the version is the promise of the key set, so the two move together."""
+
+    shown = re.findall(r'^  "schema_version": (\d+),$', _operations_section("### The machine shape"), re.MULTILINE)
+    assert shown == [str(deploy.STATUS_SCHEMA_VERSION)], (
+        f"{OPERATIONS.relative_to(REPO_ROOT)} shows schema_version {shown} where "
+        f"the payload emits {deploy.STATUS_SCHEMA_VERSION}"
     )
 
 

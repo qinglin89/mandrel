@@ -82,19 +82,23 @@ Then, once per deploy:
 
 ### What `status` reports
 
-`mandrel status <target>` reads the manifest and reports drift, nonzero exit on
-any finding:
+`mandrel status <target>` reads the target's two receipts — the manifest for
+what the deploy left behind, the lock for which commit it came from — and
+reports drift, nonzero exit on any finding. It reads no canonical files:
+readiness is a placement against the lines this repository releases, not a
+comparison with whatever this checkout currently holds.
 
 | kind | meaning |
 |---|---|
 | `target modified` | a deployed file's bytes or mode no longer match what the deploy left |
-| `canonical changed` | this repo moved ahead, in content or in mode; target needs a re-deploy |
 | `missing target file` | a deployed file was deleted |
-| `extra deployed file` | tracked in the manifest but gone from `canonical/` |
+| `off the source line` | the lock names a commit carrying neither the current release's deployable canonical tree nor the sealed candidate's; re-deploy |
+| `unplaceable deployment` | no lock, one this build cannot read, one tying the payload to no commit, or one naming a commit whose canonical tree this checkout does not hold |
+| `unresolved source line` | this checkout could not name a line to place the target against; the source, not the target, is what needs attention |
 | `stale eager import` | the loader points at a memory doc that is no longer the current entrypoint, or routing points somewhere illegal |
 | `ambiguous memory entrypoint` | both `x.md` and `x/index.md` exist for one topic |
 | `shadowed skill` | a deployed skill name also exists personal-level, where it takes precedence |
-| `invalid manifest entry` | a malformed manifest record, or a receipt that records no deployed mode (written before modes were recorded) |
+| `invalid manifest entry` | a malformed manifest record, one naming a path the target does not contain, or a receipt that records no deployed mode (written before modes were recorded) |
 
 ---
 
@@ -243,9 +247,14 @@ scripts/boundary-lint.sh                 # charter + reference invariants
 python -m pytest tests/ -q               # deploy, hook-consistency, orchestrator
 ```
 
-**After changing anything in `canonical/`**, every deployed target reports
-`canonical changed` until it is re-deployed. That is the intended signal, not a
-problem to suppress.
+**After canonical work that changes the deployed payload reaches the source
+line**, every deployed target reports `off the source line` until it is
+re-deployed. That is the intended signal, not a problem to suppress. Work that
+changes nothing a target receives — tests, docs, `.ai/`, a canonical file the
+mapping carries nowhere — moves no target, because placement compares the
+protocol a commit carries and not the commit. Uncommitted canonical work reports
+nothing either: a target's readiness is where its payload came from, which no
+edit here can change.
 
 **After a housekeeping split in a target**, re-deploy that target. Cursor and
 Codex sessions pick up the new entrypoint immediately; Claude sessions need the
