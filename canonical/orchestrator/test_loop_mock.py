@@ -644,6 +644,12 @@ def scenario_7_cli_event_parsers(repo: Path) -> None:
     cs = o.ClaudeSession.__new__(o.ClaudeSession)
     cs.orch, cs.sid = orch, "cc-sid"
     cs.model, cs.effort = "claude-opus-5", "max"
+    cs._hb = o.Heartbeat(orch.flog)
+    cs._handle_event({"type": "result", "parent_tool_use_id": "child"}, [])
+    assert "still running" in cs._hb._beat_line(30)
+    cs._handle_event({"type": "result", "subtype": "success"}, [])
+    assert "awaiting process exit" in cs._hb._beat_line(30)
+    cs._hb = None
     chunks: list[str] = []
     assert cs._handle_event(
         {"type": "assistant", "message": {
@@ -1608,6 +1614,7 @@ def scenario_20_cli_argv_and_resume_routing(repo: Path) -> None:
     assert argv[argv.index("--model") + 1] == "claude-opus-5", argv
     assert argv[argv.index("--effort") + 1] == "max", argv
     assert "--dangerously-skip-permissions" in argv, argv
+    assert argv[argv.index("--disallowedTools") + 1] == "ScheduleWakeup", argv
     assert argv[-1] == "DO THE TASK", "prompt must be the last claude arg"
     # followup turns inside the same session switch to --resume
     cs.first_turn = False
@@ -1618,6 +1625,7 @@ def scenario_20_cli_argv_and_resume_routing(repo: Path) -> None:
     cs2 = o.ClaudeSession(orch, "claude-opus-5", "max", sid="cc-sid-1",
                           resume=True)
     argv = cs2._argv("HUMAN ANSWERED: use UTC")
+    assert argv[argv.index("--disallowedTools") + 1] == "ScheduleWakeup", argv
     assert "--resume" in argv and "--session-id" not in argv, argv
     record = o._session_map_load().get("cc-sid-1", {})
     assert (record.get("tool"), record.get("model"), record.get("effort")) \

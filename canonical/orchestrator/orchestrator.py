@@ -1475,6 +1475,7 @@ class Heartbeat:
     def __init__(self, flog) -> None:
         self._flog = flog
         self._last = [time.monotonic()]
+        self._result_at: float | None = None
         self._done = threading.Event()
         self._lock = threading.Lock()  # accumulator is touched cross-thread
         self._win_start = 0.0
@@ -1484,6 +1485,17 @@ class Heartbeat:
 
     def tick(self) -> None:
         self._last[0] = time.monotonic()
+
+    def result_received(self) -> None:
+        """A terminal stream event is not an OS exit. Keep draining the CLI."""
+        self._result_at = time.monotonic()
+
+    def _beat_line(self, silence: float) -> str:
+        since = self._result_at
+        if since is not None:
+            delay = int(time.monotonic() - since)
+            return f"[heartbeat] CLI result received {delay}s ago, awaiting process exit"
+        return f"[heartbeat] still running: {int(silence)}s since last stream event"
 
     def _add(self, text: int = 0, thinking: int = 0) -> None:
         with self._lock:
@@ -1543,8 +1555,7 @@ class Heartbeat:
                 if silence < HEARTBEAT_SILENCE:
                     next_beat = HEARTBEAT_SILENCE
                 elif silence >= next_beat:
-                    self._flog(f"[heartbeat] still running: {int(silence)}s "
-                               "since last stream event")
+                    self._flog(self._beat_line(silence))
                     next_beat += HEARTBEAT_SILENCE
         threading.Thread(target=beat, daemon=True).start()
         return self
@@ -1840,6 +1851,9 @@ class ClaudeSession(CliSession):
     def _argv(self, prompt: str) -> list[str]:
         argv = ["claude", "-p", "--output-format", "stream-json", "--verbose",
                 "--model", self.model, "--effort", self.effort,
+                # Mandrel owns the next turn. A CLI wake timer keeps the
+                # stream open even after result and delays review/closeout.
+                "--disallowedTools", "ScheduleWakeup",
                 "--dangerously-skip-permissions"]
         if self.resume or not self.first_turn:
             argv += ["--resume", self.sid]
@@ -1903,6 +1917,8 @@ class ClaudeSession(CliSession):
                     f"requested_effort={getattr(self, 'effort', '?')} "
                     f"{usage_summary(u)}")
         elif etype == "result":
+            if self._hb and not ev.get("parent_tool_use_id"):
+                self._hb.result_received()
             self._emit(f"[status] result {ev.get('subtype', '')}".rstrip())
             if ev.get("is_error"):
                 return "error"
