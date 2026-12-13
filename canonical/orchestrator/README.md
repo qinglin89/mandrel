@@ -573,8 +573,14 @@ After `completed`, the review agent is resumed to run `/ai-sync-v2`
 `.ai-tasks/`, archive copy exists, index row removed, no active task still
 lists an archived task id in `blockers`, no `blocked` task has empty blockers,
 the close-out response includes `Remaining-task audit: ...`, and the tree is
-clean. Up to 3 followups; if still incomplete you're asked to finish manually
-and type `done`.
+clean. After up to three followups or a failed session, an incomplete
+close-out stays on the original run. The question offers `retry-closeout`
+once for a fresh review session limited to unfinished close-out work.
+For manual completion reply `done`. If the report is missing, include
+the skill's remaining-task audit on the next line. Report the active count
+and list each remaining task ID exactly once under updated or unchanged.
+Separate IDs with commas and use none for an empty list. Both paths recheck
+the archive, index, remaining tasks, audit and clean tree before returning.
 
 cc-codex usually never reaches this path: a final-gate pass trips the
 review session's own Stop hook, which forces `/ai-sync-v2` INSIDE that

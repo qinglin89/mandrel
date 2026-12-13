@@ -170,6 +170,15 @@ def assistant_text(text: str) -> None:
         NS(type="text", text=text)]))]
 
 
+def report_remaining(repo: Path, *updated: str) -> None:
+    other = sorted(p.stem for p in (repo / ".ai-tasks").glob("*.md")
+                   if p.name != "index.md")
+    unchanged = [name for name in other if name not in updated]
+    assistant_text(f"Remaining-task audit: checked {len(other)} active task(s); "
+                   f"updated {', '.join(updated) or 'none'}; "
+                   f"unchanged {', '.join(unchanged) or 'none'}")
+
+
 def patch_module(repo: Path) -> None:
     class FakeOptions:
         def __init__(self, **kw) -> None:
@@ -1126,8 +1135,7 @@ claimed-by: dev-ffff-0001@2026-01-10T00:00:00Z
         p.rename(repo / ".ai-tasks" / "archive" / p.name)
         idx.write_text("\n".join(
             ln for ln in idx.read_text().splitlines() if tid not in ln) + "\n")
-        assistant_text("Remaining-task audit: checked active tasks; updated "
-                       "none; unchanged all others.")
+        report_remaining(repo)
 
     FakeAgent.script = [gate_rejects, remediates, gate_passes, closes_out]
     orch = o.Orchestrator(tid, "mock-dev-model", "mock-review-model",
@@ -1272,8 +1280,7 @@ claimed-by: dev-hhhh-0001@2026-01-12T00:00:00Z
         p.rename(repo / ".ai-tasks" / "archive" / p.name)
         idx.write_text("\n".join(ln for ln in idx.read_text().splitlines()
                                  if tid not in ln) + "\n")
-        assistant_text("Remaining-task audit: checked active tasks; updated "
-                       "none; unchanged all others.")
+        report_remaining(repo)
 
     FakeAgent.script = [gate_passes_then_native_closeout]
     orch = o.Orchestrator(tid, "mock-dev-model", "mock-review-model",
@@ -1493,8 +1500,7 @@ claimed-by: dev-kkkk-0001@2026-01-15T00:00:00Z
         (repo / ".ai-tasks" / "archive").mkdir(exist_ok=True)
         p.rename(repo / ".ai-tasks" / "archive" / p.name)
         leftover.write_text("absorption scratch")
-        assistant_text("Remaining-task audit: checked active tasks; updated "
-                       "none; unchanged all others.")
+        report_remaining(repo)
 
     asked: list[str] = []
 
@@ -1844,8 +1850,7 @@ claimed-by: rev-nc-0001@2026-01-17T00:00:00Z
         p.rename(repo / ".ai-tasks" / "archive" / p.name)
         idx.write_text("\n".join(ln for ln in idx.read_text().splitlines()
                                  if tid not in ln) + "\n")
-        assistant_text("Remaining-task audit: checked active tasks; updated "
-                       "none; unchanged all others.")
+        report_remaining(repo)
 
     FakeAgent.script = [resume_concludes_and_closes]
     orch = o.Orchestrator(tid, "mock-dev-model", "mock-review-model",
@@ -1927,8 +1932,7 @@ claimed-by: dep-sid@2026-01-18T00:00:00Z
         p.rename(repo / ".ai-tasks" / "archive" / p.name)
         idx.write_text("\n".join(
             ln for ln in idx.read_text().splitlines() if tid not in ln) + "\n")
-        assistant_text("Remaining-task audit: checked active tasks; updated "
-                       "none; unchanged all others.")
+        report_remaining(repo)
 
     def fix_dependent(agent: FakeAgent, prompt: str) -> None:
         assert "stale blocker" in prompt and dep_path.name in prompt
@@ -1942,8 +1946,7 @@ claimed-by: dep-sid@2026-01-18T00:00:00Z
             rf"\| \[{dep}\]\({dep}\.md\) \| blocked \|",
             f"| [{dep}]({dep}.md) | pending |",
             idx.read_text()))
-        assistant_text(f"Remaining-task audit: checked active tasks; updated "
-                       f"{dep}; unchanged all others.")
+        report_remaining(repo, dep)
 
     FakeAgent.script = [gate_passes, sloppy_closeout, fix_dependent]
     orch = o.Orchestrator(tid, "mock-dev-model", "mock-review-model",
@@ -2616,8 +2619,7 @@ def finish_split(repo: Path, agent: FakeAgent, *, successor: bool = True) -> Non
     index = repo / ".ai-tasks" / "index.md"
     index.write_text("\n".join(line for line in index.read_text().splitlines()
                                if TASK_ID not in line) + "\n")
-    assistant_text("Remaining-task audit: checked 1 active task(s); "
-                   "updated none; unchanged the successor.")
+    report_remaining(repo)
 
 
 def scenario_32_split_limit_persists(repo: Path) -> None:
@@ -2797,8 +2799,7 @@ def scenario_38_split_missing_successor_followup(repo: Path) -> None:
         assert agent.agent_id == split_sid[0], "repair belongs to the split session"
         assert SPLIT_TARGET in prompt
         write_split_successor(repo)
-        assistant_text("Remaining-task audit: checked 1 active task(s); "
-                       "updated successor registration; unchanged none.")
+        report_remaining(repo, SPLIT_TARGET)
 
     FakeAgent.script = [incomplete, repair]
     orch = new_orch()
@@ -2919,8 +2920,7 @@ def scenario_44_split_archived_recovery(repo: Path) -> None:
         assert "split-task" in prompt
         assert archived.read_bytes() == before
         write_split_successor(repo)
-        assistant_text("Remaining-task audit: checked 1 active task(s); "
-                       "updated successor registration; unchanged none.")
+        report_remaining(repo, SPLIT_TARGET)
 
     FakeAgent.script = [repair]
     new_orch().loop()
@@ -2964,8 +2964,7 @@ def scenario_46_split_successor_identity(repo: Path) -> None:
         assert "frontmatter id" in prompt
         successor.write_text(successor.read_text().replace(
             "id: 2026-01-10-wrong-successor", f"id: {SPLIT_TARGET}", 1))
-        assistant_text("Remaining-task audit: checked 1 active task(s); "
-                       "updated successor identity; unchanged none.")
+        report_remaining(repo, SPLIT_TARGET)
 
     FakeAgent.script = [wrong_id, repair]
     new_orch().loop()
@@ -3093,8 +3092,7 @@ def scenario_50_split_final_gate_completes(repo: Path) -> None:
         o.ARCHIVE_DIR.mkdir(exist_ok=True)
         path.rename(o.ARCHIVE_DIR / path.name)
         o.INDEX_FILE.write_text("")
-        assistant_text("Remaining-task audit: checked 0 active task(s); "
-                       "updated none; unchanged none.")
+        report_remaining(repo)
 
     FakeAgent.script = [review, closeout]
     orch.loop()
@@ -3629,6 +3627,61 @@ def isolated_mock_repo():
             shutil.rmtree(repo)
 
 
+def scenario_58_closeout_actions(repo: Path) -> None:
+    tid = "2026-01-16-closeout-actions"
+    task = write_task(repo, tid, status="completed")
+    archived = task.parent / "archive" / task.name
+    archived.parent.mkdir(exist_ok=True)
+    audit = "Remaining-task audit: checked 1 active task(s); updated none; unchanged " + TASK_ID
+    orch = o.Orchestrator(tid, "mock-dev-model", "mock-review-model",
+                          api_key=None, once=False, max_sessions=10)
+    orch.log_file = repo.parent / (repo.name + ".log")
+    assert orch._remaining_task_audit_seen(audit)
+    for invalid in (audit.replace("1 active", "2 active"), audit.replace(TASK_ID, tid),
+                    audit.replace("none", TASK_ID), audit + "\n" + audit):
+        assert not orch._remaining_task_audit_seen(invalid), invalid
+    orch.last_review_agent = "previous-review"
+    seen = []
+    def ask(banner: str, kind: str) -> str:
+        assert kind == "closeout-incomplete" and "Closeout action: retry-closeout" in banner
+        seen.append(banner)
+        assert len(seen) <= 2
+        return "done" if len(seen) == 1 else "retry-closeout"
+
+    def failed(agent: FakeAgent, prompt: str) -> None:
+        assert agent.agent_id == "previous-review"
+        raise o.SessionStartError("resume unavailable")
+
+    def finish(agent: FakeAgent, prompt: str) -> None:
+        assert agent.agent_id != "previous-review"
+        assert tid in prompt and "close-out only" in prompt and "Remaining-task audit" in prompt
+        task.rename(archived)
+        assistant_text(audit)
+
+    FakeAgent.script = [failed, finish]
+    orch.ask_human = ask
+    orch.close_out()
+    assert len(seen) == 2 and not FakeAgent.script
+    assert "archive copy missing" in seen[1]
+    assert "close-out done" in orch.log_file.read_text()
+
+    seen.clear()
+    def native_ask(banner: str, kind: str) -> str:
+        assert kind == "closeout-incomplete" and "audit evidence missing" in banner
+        seen.append(banner)
+        assert ("Closeout action: retry-closeout" in banner) == (len(seen) == 1)
+        return ["retry-closeout", "retry-closeout", "done", "done\n" + audit][len(seen)-1]
+
+    orch._native_closeout_text = "Remaining-task audit:"
+    orch.ask_human = native_ask
+    FakeAgent.script = [lambda *_: assistant_text("no audit")]
+    orch._verify_native_closeout()
+    assert len(seen) == 4 and not FakeAgent.script
+    assert "performed in-session" in orch.log_file.read_text()
+    orch.log_file.unlink()
+    print("scenario 58 (close-out recheck, session failure, bounded retry and native audit): PASS")
+
+
 def main() -> None:
     with isolated_mock_repo() as repo:
         scenario_1_happy_interim(repo)
@@ -3714,6 +3767,8 @@ def main() -> None:
         scenario_56_blocked_resumable_cli_claim(repo)
     with isolated_mock_repo() as repo:
         scenario_57_blockers_entry_syntax(repo)
+    with isolated_mock_repo() as repo:
+        scenario_58_closeout_actions(repo)
     print("\nALL MOCK-LOOP SCENARIOS PASSED")
 
 

@@ -3410,18 +3410,34 @@ class Orchestrator:
     def _blocker_items(raw: str) -> list[str]:
         return read_blockers(raw)[1]
 
-    @staticmethod
-    def _remaining_task_audit_seen(text: str | None) -> bool:
-        return bool(text and re.search(r"remaining[- ]task audit\s*:",
-                                       text, re.IGNORECASE))
+    def _remaining_task_audit_seen(self, text: str | None) -> bool:
+        """Require one report covering exactly the other active tasks."""
+        lines = [s.strip() for s in (text or "").splitlines()
+                 if re.match(r"remaining[- ]task audit:", s.strip(), re.I)]
+        if len(lines) != 1:
+            return False
+        report = re.fullmatch(
+            r"remaining[- ]task audit: checked (\d+) active task(?:s|\(s\))?; "
+            r"updated ([^;]+); unchanged ([^;]+)", lines[0].removesuffix("."), re.I)
+        active = sorted(p.stem for p in self._active_task_paths() if p != self.task_path)
+        if not report or int(report[1]) != len(active):
+            return False
+        listed = [task.strip().strip("`") for field in report.groups()[1:]
+                  if field != "none" for task in field.split(",")]
+        return sorted(listed) == active
 
     def _closeout_problems(self, audit_text: str | None = None) -> list[str]:
         problems = []
-        if self.task_path.exists():
+        if self.task_path.exists() or self.task_path.is_symlink():
             problems.append(f"{self.task_path.name} still in .ai-tasks/ "
                             "(not archived)")
-        if not (ARCHIVE_DIR / self.task_path.name).exists():
-            problems.append("archive copy missing")
+        archived = ARCHIVE_DIR / self.task_path.name
+        if not archived.is_file() or archived.is_symlink() or ARCHIVE_DIR.is_symlink():
+            problems.append("archive copy missing or linked")
+        else:
+            closed = parse_task(archived)
+            if closed.task_id != self.task_id or closed.status != "completed":
+                problems.append("archive id or status inconsistent")
         if self._index_task_rows(self.task_id):
             problems.append("task row still present in .ai-tasks/index.md")
         archived_ids = {self.task_id}
@@ -3443,10 +3459,64 @@ class Orchestrator:
         if not self._remaining_task_audit_seen(audit_text):
             problems.append("remaining-task audit evidence missing (reply "
                             "with `Remaining-task audit: checked N active "
-                            "task(s); updated ...; unchanged ...`)")
+                            "task(s); updated ...; unchanged ...`, listing "
+                            "each remaining id once, comma-separated or none)")
         if not tree_clean():
             problems.append("working tree not clean after close-out")
         return problems
+
+    def _finish_closeout(self, evidence: str | None, *, native: bool,
+                         session: BackendSession | None = None) -> None:
+        """Both routes retain the original run until the same checks pass."""
+        retried = False
+        try:
+            while problems := self._closeout_problems(evidence):
+                name = ("midflight/banner-native-closeout-incomplete" if native
+                        else "midflight/banner-closeout-incomplete")
+                banner = render_prompt(name, problems="\n- ".join(problems))
+                if not self._remaining_task_audit_seen(evidence):
+                    banner += ("\nInclude the remaining-task audit line after done "
+                               "when finishing manually.")
+                if not retried:
+                    banner += "\nCloseout action: retry-closeout (one fresh review session)."
+                if session:
+                    answer = self.ask_session_human(session, banner, kind="closeout-incomplete")
+                elif self.last_review_agent and not retried:
+                    answer = self.ask_resumable_human(
+                        banner, kind="closeout-incomplete",
+                        sid=self.last_review_agent, role="review")
+                else:
+                    answer = self.ask_human(banner, kind="closeout-incomplete")
+                action, _, audit = answer.strip().partition("\n")
+                if action == "done":
+                    if audit:
+                        evidence = audit
+                    # Acknowledgement alone cannot override a failed check.
+                    continue
+                if answer != "retry-closeout" or retried:
+                    self.log("invalid or spent close-out action; checking again")
+                    continue
+                retried = True
+                if session:
+                    session.close()
+                    session = None
+                evidence = None
+                prompt = (f"Finish close-out only for {self.task_id}. "
+                          f"Read {SYNC_SKILL} and inspect both .ai-tasks/ and "
+                          ".ai-tasks/archive/ first. Preserve existing work. "
+                          "Do not start development or repeat completed steps.\n"
+                          + render_prompt("midflight/closeout-incomplete",
+                                          problems="\n- ".join(problems)))
+                try:
+                    session = self.backend.new_session("review")
+                    result = session.turn(prompt)
+                    if result.status == "finished":
+                        evidence = result.text
+                except SessionStartError as err:
+                    self.log(f"close-out retry unavailable: {err}")
+        finally:
+            if session:
+                session.close()
 
     def close_out(self) -> None:
         if not self.last_review_agent:
@@ -3457,50 +3527,41 @@ class Orchestrator:
         prompt = render_prompt("entry/closeout", task_id=self.task_id,
                                sync_skill=SYNC_SKILL,
                                active_count=active_count)
-        if self.last_review_agent:
-            session = self.backend.resume_session(self.last_review_agent,
-                                                  "review")
-        else:
-            session = self.backend.new_session("review")
+        session = None
+        evidence = None
         try:
-            result = session.turn(prompt)
-            problems = self._closeout_problems(result.text)
-            for _ in range(MAX_FOLLOWUPS):
+            if self.last_review_agent:
+                session = self.backend.resume_session(self.last_review_agent, "review")
+            else:
+                session = self.backend.new_session("review")
+            for _ in range(MAX_FOLLOWUPS + 1):
+                result = session.turn(prompt)
+                if result.status != "finished":
+                    self.log("close-out turn failed; preserving the run for reconciliation")
+                    evidence = None
+                    break
+                evidence = result.text
+                problems = self._closeout_problems(evidence)
                 if not problems:
                     break
                 self.log("close-out violations: " + "; ".join(problems))
-                result = session.turn(
-                    render_prompt("midflight/closeout-incomplete",
-                                  problems="\n- ".join(problems)))
-                problems = self._closeout_problems(result.text)
-            if problems:
-                self.ask_session_human(
-                    session,
-                    render_prompt("midflight/banner-closeout-incomplete",
-                                  problems="; ".join(problems)),
-                    kind="closeout-incomplete")
-        finally:
-            session.close()
+                prompt = render_prompt("midflight/closeout-incomplete",
+                                       problems="\n- ".join(problems))
+        except SessionStartError as err:
+            self.log(f"close-out session unavailable: {err}")
+            evidence = None
+        except BaseException:
+            if session:
+                session.close()
+            raise
+        self._finish_closeout(evidence, native=False, session=session)
         self.log("close-out done")
 
     # -- main loop --
 
     def _verify_native_closeout(self) -> None:
-        """The session's native hook chain (cc/codex Stop hook →
-        /ai-sync-v2) archived the task mid-session. Verify the close-out is
-        complete — archive copy already confirmed by the caller — and end
-        the run instead of driving a second close-out."""
-        problems = self._closeout_problems(self._native_closeout_text)
-        if problems:
-            banner = render_prompt(
-                "midflight/banner-native-closeout-incomplete",
-                problems="\n- ".join(problems))
-            if self.last_review_agent:
-                self.ask_resumable_human(
-                    banner, kind="closeout-incomplete",
-                    sid=self.last_review_agent, role="review")
-            else:
-                self.ask_human(banner, kind="closeout-incomplete")
+        """Verify the in-session hook's work without repeating completed steps."""
+        self._finish_closeout(self._native_closeout_text, native=True)
         self.log("close-out done (performed in-session by the native hook "
                  "chain; orchestrator verified archive/index/tree/remaining "
                  "tasks)")
